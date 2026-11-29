@@ -44,6 +44,10 @@ def download_file(
     if not force and os.path.isfile(local_file_path):
         _LOGGER.info(f"File '{local_file_path}' already exists. Skipping downloading.")
         return
+    # Download over https, not ftp: NCBI serves the same paths on both, and ftp
+    # transfers are dramatically slower (see run_initial_qc in bedboss.utils).
+    if file_url.startswith("ftp://"):
+        file_url = file_url.replace("ftp://", "https://", 1)
     _LOGGER.info(f"Downloading file: '{file_url}' to: '{local_file_path}'")
     try:
         urllib.request.urlretrieve(file_url, local_file_path)

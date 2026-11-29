@@ -684,11 +684,19 @@ def _upload_gse(
                 continue
 
         sample_status.genome = required_metadata.ref_genome
-        # to upload files only with a specific genome
+        # to upload files only with a specific genome. The comparison is done on
+        # the standardized metadata genome (string-based only, before download);
+        # the authoritative bedfile-based genome prediction happens later in the
+        # main processing block below.
         if genome:
-            if required_metadata.ref_genome != genome:
+            standardized_sample_genome = standardize_genome_name(
+                required_metadata.ref_genome
+            )
+            if standardized_sample_genome != genome:
                 _LOGGER.info(
-                    f"Skipping: '{required_metadata.sample_name}' - genome mismatch. Expected: '{genome}' Found: '{required_metadata.ref_genome}'"
+                    f"Skipping: '{required_metadata.sample_name}' - genome mismatch. "
+                    f"Expected: '{genome}' Found: '{required_metadata.ref_genome}' "
+                    f"(standardized: '{standardized_sample_genome}')"
                 )
                 sample_status.status = STATUS.SKIPPED
 
