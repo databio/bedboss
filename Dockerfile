@@ -1,4 +1,5 @@
-FROM bioconductor/bioconductor_docker:devel
+# devel moves to new Ubuntu/Python releases; pin a release with Python 3.12
+FROM bioconductor/bioconductor_docker:RELEASE_3_23
 
 # Update apt-get
 RUN apt-get update
@@ -9,10 +10,15 @@ ENV PATH="/opt/venv/bin:$PATH"
 
 RUN pip install uv
 
-RUN uv pip install torch==2.3.1+cpu -f https://download.pytorch.org/whl/torch_stable.html
+# sentence-transformers 6 / transformers 5 (via bbconf[local]) need torch>=2.6
+RUN uv pip install torch==2.14.1+cpu --index-url https://download.pytorch.org/whl/cpu
 # RUN uv pip install git+https://github.com/databio/bedboss.git@dev#egg=bedboss
-RUN uv pip install bedboss
+# bbconf>=0.17 moved fastembed, sentence-transformers and geniml[ml] to its
+# 'local' extra; bedboss<=0.13.0 on PyPI does not request it
+RUN uv pip install bedboss "bbconf[local]"
 
+# devtools>=2.5 no longer pulls in remotes, which install_github needs
+RUN R -e "install.packages('remotes')"
 RUN bedboss install-requirements
 
 #RUN R -e "options(timeout = 2000); install.packages('http://big.databio.org/GenomicDistributionsData/GenomicDistributionsData_0.0.2.tar.gz', repos=NULL, type='source')"
