@@ -45,7 +45,7 @@ GENOME_FILES = {
     "Ba88PY52_qeifhJrgUXyin6UITdXNsg3": "hg38",
     "YfZ0rklv8KY9DCtqG0iIX16zsgbuBgmM": "hg18",
     "5SdkZCnuZL2YIptqjSBZfupo_O7HpD_B": "hg19",
-    # "gHcfbUVnFzHv3QSqz2sSqVHdUQbDO8N5": "hg38",  # STALE: digest returns 404 from refgenie v4 (not in genome list; unverifiable)
+    "gHcfbUVnFzHv3QSqz2sSqVHdUQbDO8N5": "hg38",  # hs38DH (hg38 + decoy/HLA); in genome_seqcol.json
     "eN7J_gZz_meakMCeXXBEvY_njignMPxl": "hg19",
     "6chutju9QVJW0rdA-wgubHbtoTQ42o-6": "hg38",
     "lWRRNMNypacEjnJCy-AYiDNUPy1brQGC": "hg38",

@@ -9,7 +9,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Migrated genome-FASTA retrieval (used for bedstat GC content) to the new `refgenie` 1.0 package. The FASTA is pulled on demand for the canonical statistics genomes only; other genomes skip GC content. The `refgenie` client configures itself from the environment (`REFGENIE_HOME_PATH`) and initializes on first use — no manual `refgenie init` required.
 
 ## Removed:
-- Dropped the `refgenconf` dependency (replaced by `refgenie>=1.0.0a1`).
+- Dropped the `refgenconf` dependency (replaced by `refgenie>=1.0.0a3`).
 - Removed the `--rfg-config` CLI option and the `rfg_config` parameter throughout the pipeline. Reference genome configuration is now handled by refgenie's own environment configuration.
 # [0.13.0] - 2026-11-21
 ## Changed:

@@ -64,7 +64,7 @@ include = ["bedboss"]
 [project.optional-dependencies]
 # PEP standardization with bedMS (--standardize-pep); pulls in torch
 standardize = [
-    "bedms>=0.1.0",
+    "bedms>=0.2.0",
 ]
 test = [
     "pytest>7.1",
