@@ -35,6 +35,8 @@ dependencies = [
     # bbconf>=0.17 ships fastembed, sentence-transformers, geniml[ml] in [local]
     "bbconf[local]>=0.17.0",
     "refgenie>=1.0.0a3",
+    # make_bigbed passes a chrom-sizes dict to RegionSet.to_bigbed (gtars 0.12+)
+    "gtars>=0.12.0",
     "pandas>=2.0.0",
     "pyarrow>=15.0.0",
     "ubiquerg>=0.6.2",
