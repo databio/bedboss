@@ -623,7 +623,7 @@ def reprocess_all(
             )
         except Exception as e:
             _LOGGER.error(f"Failed to process {bed_annot.name}. See {e}")
-            if no_fail:
+            if not no_fail:
                 raise BedBossException(f"Failed to process {bed_annot.name}. See {e}")
 
             failed_samples.append(
