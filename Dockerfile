@@ -1,4 +1,5 @@
-FROM bioconductor/bioconductor_docker:devel
+# devel moves to new Ubuntu/Python releases; pin a release with Python 3.12
+FROM bioconductor/bioconductor_docker:RELEASE_3_23
 
 # Update apt-get
 RUN apt-get update
@@ -9,10 +10,15 @@ ENV PATH="/opt/venv/bin:$PATH"
 
 RUN pip install uv
 
-RUN uv pip install torch==2.3.1+cpu -f https://download.pytorch.org/whl/torch_stable.html
+# sentence-transformers 6 / transformers 5 (via bbconf[local]) need torch>=2.6
+RUN uv pip install torch==2.14.1+cpu --index-url https://download.pytorch.org/whl/cpu
 # RUN uv pip install git+https://github.com/databio/bedboss.git@dev#egg=bedboss
-RUN uv pip install bedboss
+# bbconf>=0.17 moved fastembed, sentence-transformers and geniml[ml] to its
+# 'local' extra; bedboss<=0.13.0 on PyPI does not request it
+RUN uv pip install bedboss "bbconf[local]"
 
+# devtools>=2.5 no longer pulls in remotes, which install_github needs
+RUN R -e "install.packages('remotes')"
 RUN bedboss install-requirements
 
 #RUN R -e "options(timeout = 2000); install.packages('http://big.databio.org/GenomicDistributionsData/GenomicDistributionsData_0.0.2.tar.gz', repos=NULL, type='source')"
@@ -28,16 +34,15 @@ RUN mkdir -p /workdir/output
 
 COPY ./production/config.yaml /workdir/config.yaml
 
-## docker dosn't see refgenie from terminal if not installed like this:
-#RUN pip install refgenie
-#
-## Configure refgenie:
-#RUN refgenie init -c /workdir/refgenie/genome_config.yaml
-#ENV REFGENIE="/workdir/refgenie/"
-#
-#RUN refgenie pull hg38/fasta --skip-read-lock -c /workdir/refgenie/genome_config.yaml
-#RUN refgenie pull mm10/fasta --skip-read-lock -c /workdir/refgenie/genome_config.yaml
-#RUN refgenie pull hg19/fasta --skip-read-lock -c /workdir/refgenie/genome_config.yaml
+# refgenie 1.0: a Refgenie() client auto-initializes on first use, so an
+# explicit `refgenie init` is optional. Pre-pull the 3 canonical FASTAs (by
+# seqcol digest) so bedstat doesn't download them at runtime. REFGENIE_HOME_PATH
+# controls where the SQLite DB + genome assets live.
+ENV REFGENIE_HOME_PATH="/workdir/refgenie"
+#RUN refgenie init
+#RUN refgenie pull fasta --genome EiFob05aCWgVU_B_Ae0cypnQut3cxUP1 --force-large  # hg38
+#RUN refgenie pull fasta --genome ThZcNYiLuWWL86NdJ8dvvJG15K9mW3Fo --force-large  # hg19
+#RUN refgenie pull fasta --genome wsDErYxgCXiPnb2FWZ4sXtx3B0YyruRu --force-large  # mm10
 
 #CMD ["bash"]
 CMD ["sh", "-c", "bedboss reprocess-all --bedbase-config /workdir/config.yaml --outfolder /workdir/output --limit ${UPLOAD_LIMIT:-1}"]

@@ -2,9 +2,10 @@ import glob
 import gzip
 import logging
 import os
+import re
 import time
 import urllib.request
-from functools import lru_cache, wraps
+from functools import wraps
 from io import StringIO
 
 import pandas as pd
@@ -15,7 +16,13 @@ from pephubclient.files_manager import FilesManager
 from peprs.const import SAMPLE_RAW_DICT_KEY
 from pypiper import PipelineManager
 
-from bedboss.const import MAX_FILE_SIZE_QC, MIN_REGION_WIDTH, UNDEFINED_REFERENCE_GENOME
+from bedboss.const import (
+    BEDMS_REPO_ID,
+    CANONICAL_GENOME_DIGESTS,
+    MAX_FILE_SIZE_QC,
+    MIN_REGION_WIDTH,
+    UNDEFINED_REFERENCE_GENOME,
+)
 from bedboss.exceptions import BedBossException, QualityException
 from bedboss.refgenome_validator.main import ReferenceValidator
 
@@ -49,19 +56,32 @@ def standardize_genome_name(
     if not isinstance(input_genome, str):
         input_genome = ""
     input_genome = input_genome.strip().lower()
+
+    # Known assembly aliases -> standardized genome name.
     # TODO: we have to add more genome options and preprocessing of the string
-    if input_genome == "hg38" or input_genome == "grch38":
-        return "hg38"
-    elif input_genome == "hg19" or input_genome == "grch37":
-        return "hg19"
-    elif input_genome == "mm10" or input_genome == "grcm38":
-        return "mm10"
-    elif input_genome == "mm9" or input_genome == "grcm37":
-        return "mm9"
-    else:
-        if len(input_genome) > 10:
-            return input_genome
-        return UNDEFINED_REFERENCE_GENOME
+    genome_aliases = {
+        "hg38": "hg38",
+        "grch38": "hg38",
+        "hg19": "hg19",
+        "grch37": "hg19",
+        "mm10": "mm10",
+        "grcm38": "mm10",
+        "mm9": "mm9",
+        "grcm37": "mm9",
+    }
+
+    if input_genome in genome_aliases:
+        return genome_aliases[input_genome]
+
+    # GEO often reports decorated strings such as 'mm10 (GRCm38)' or
+    # 'Mus musculus mm10'. Tokenize and look for a known alias among the parts.
+    for token in re.split(r"[\s()]+", input_genome):
+        if token in genome_aliases:
+            return genome_aliases[token]
+
+    if len(input_genome) > 10:
+        return input_genome
+    return UNDEFINED_REFERENCE_GENOME
 
 
 def download_file(url: str, path: str, no_fail: bool = False) -> None:
@@ -73,6 +93,10 @@ def download_file(url: str, path: str, no_fail: bool = False) -> None:
         path: Local path with filename.
         no_fail: If True, do not raise exception if download fails.
     """
+    # Download over https, not ftp: NCBI serves the same paths on both, and ftp
+    # transfers are dramatically slower (see run_initial_qc below).
+    if url.startswith("ftp://"):
+        url = url.replace("ftp://", "https://", 1)
     _LOGGER.info(f"Downloading remote file: {url}")
     _LOGGER.info(f"Local path: {os.path.abspath(path)}")
     try:
@@ -85,11 +109,15 @@ def download_file(url: str, path: str, no_fail: bool = False) -> None:
         _LOGGER.error("File download failed. Continuing anyway...")
 
 
-@lru_cache(maxsize=32)
-def get_genome_digest(genome: str) -> str:
-    return requests.get(
-        f"http://refgenomes.databio.org/genomes/genome_digest/{genome}"
-    ).text.strip('""')
+def get_genome_digest(genome: str) -> str | None:
+    """
+    Return the canonical seqcol digest for a standardized genome alias.
+
+    Uses the pinned ``CANONICAL_GENOME_DIGESTS`` registry (the same digests used
+    for bigBed chrom sizes and refgenie FASTA pulls). Returns ``None`` for
+    genomes without a canonical digest.
+    """
+    return CANONICAL_GENOME_DIGESTS.get(genome)
 
 
 def example_bedbase_config():
@@ -178,6 +206,7 @@ def standardize_pep(
     """
 
     try:
+        import peppy
         from bedms import AttrStandardizer
     except ImportError as e:
         raise BedBossException(
@@ -186,8 +215,9 @@ def standardize_pep(
 
     if standard_columns is None:
         standard_columns = ["library_source", "assay", "genome", "species_name"]
-    model = AttrStandardizer(model)
-    suggestions = model.standardize(pep)
+    standardizer = AttrStandardizer(repo_id=BEDMS_REPO_ID, model_name=model.lower())
+    # bedms only accepts peppy projects
+    suggestions = standardizer.standardize(peppy.Project.from_pandas(pep.to_pandas()))
 
     changes = {}
     if suggestions is None:
@@ -202,16 +232,16 @@ def standardize_pep(
                         changes[suggestion] = {original: value}
 
     raw_pep = pep.to_dict(raw=True)
+    # peprs stores samples as a list of row dicts, so rename the key in each row
+    samples = raw_pep[SAMPLE_RAW_DICT_KEY]
+    columns = set(samples[0]) if samples else set()
     for suggestion, original_dict in changes.items():
         original_key = list(original_dict.keys())[0]
-        if (
-            suggestion not in raw_pep[SAMPLE_RAW_DICT_KEY]
-            and original_key in raw_pep[SAMPLE_RAW_DICT_KEY]
-        ):
-            raw_pep[SAMPLE_RAW_DICT_KEY][suggestion] = raw_pep[SAMPLE_RAW_DICT_KEY][
-                original_key
-            ]
-            del raw_pep[SAMPLE_RAW_DICT_KEY][original_key]
+        if suggestion not in columns and original_key in columns:
+            for row in samples:
+                row[suggestion] = row.pop(original_key)
+            columns.discard(original_key)
+            columns.add(suggestion)
 
     return peprs.Project.from_dict(raw_pep)
 
