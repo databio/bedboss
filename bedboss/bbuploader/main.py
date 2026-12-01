@@ -713,8 +713,8 @@ def _upload_gse(
 
         sample_status.file_size = project_sample.get("file_size", 0)
         sample_status.source_submission_date = project_sample.get(
-            "sample_submission_date", None
-        )
+            "sample_submission_date"
+        ) or project_sample.get("series_submission_date")
 
         try:
             if int(project_sample.get("file_size") or 0) > max_file_size:
