@@ -10,6 +10,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   - `genomes` gives the name and digest of each genome that files were compared with.
   - `embeddings` has the region2vec vectors of the files marked `file_indexed`. The file records its `model` and `dimension`, and the manifest also counts the files that have no embedding.
 - `bedboss snapshot new` logs each table's size, query plan, and count and scan times.
+- `bedboss fill-stats` fills in missing statistics (GC content, TSS distance, genomic partitions) with gtars, without R. `prep` builds the reference files, `list` finds the files, `run` calculates, `save` writes to the database, and `nightly` does all of it for the newest files.
+  - Chromosome names are matched by sequence, so a file that says `1` or `NC_000001.11` works the same as one that says `chr1`.
+  - Promoter sizes are those of the old R statistics: 100 bp (core) and 2,000 bp (proximal).
 
 ## Changed:
 - `bedboss snapshot new` now needs a reachable Qdrant server (`qdrant:` in the bedbase config). If Qdrant fails, or more than `--fail-threshold` of the indexed files have no vector, nothing is published.

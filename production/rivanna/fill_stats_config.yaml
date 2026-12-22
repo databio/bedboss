@@ -1,0 +1,10 @@
+# bbconf settings for the nightly statistics job (nightly.sh). Only the database
+# is needed. Without Qdrant and S3, bbconf logs two ERROR lines at startup and
+# carries on; they are expected.
+database:
+  host: $BEDBASE_STATS_DB_HOST
+  user: $BEDBASE_STATS_DB_USER
+  password: $BEDBASE_STATS_DB_PASSWORD
+  database: bedbase
+server: {}
+path: {}

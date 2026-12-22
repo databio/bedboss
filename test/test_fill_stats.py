@@ -1,0 +1,285 @@
+"""Fill-stats: wrong numbers or lost files that nobody would notice. No server."""
+
+import gzip
+import json
+
+import pytest
+
+from bedboss.bedstat import gtars_stats
+from bedboss.scripts import fill_stats
+
+# One gene on the + strand of chr1, 5000-7999 (1-based GTF: 5001-8000), with
+# exons 5000-5500 and 7000-8000, whose outer ends are UTRs. chr2 has no genes.
+GTF = "".join(
+    f'chr1\ttest\t{feature}\t{start}\t{end}\t.\t+\t.\tgene_id "g1"; '
+    'transcript_id "t1"; gene_name "G1"; gene_type "protein_coding"; '
+    'transcript_type "protein_coding"; gene_biotype "protein_coding";\n'
+    for feature, start, end in [
+        ("gene", 5001, 8000),
+        ("transcript", 5001, 8000),
+        ("exon", 5001, 5500),
+        ("exon", 7001, 8000),
+        ("five_prime_utr", 5001, 5050),
+        ("three_prime_utr", 7801, 8000),
+    ]
+)
+
+# Midpoint distances to the TSS at 5000 are worked out from these positions
+BED = [
+    ("chr1", 4900, 4920),  # 100 bp or less upstream: core promoter
+    ("chr1", 4840, 4860),  # 150 bp upstream: proximal, not core
+    ("chr1", 5100, 5200),  # exon
+    ("chr1", 6000, 6100),  # intron
+    ("chr1", 7850, 7950),  # 3' UTR
+    ("chr2", 100, 200),  # no genes here: intergenic, no TSS distance
+]
+
+
+@pytest.fixture(scope="module")
+def references(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("refs")
+    # chr1 is all A except 6000-6050, which is G; chr2 is all C
+    chr1 = "A" * 6000 + "G" * 50 + "a" * 3950
+    fasta = folder / "genome.fa.gz"
+    with gzip.open(fasta, "wt") as f:
+        for name, seq in (("chr1 extra words", chr1), ("chr2", "C" * 1000)):
+            f.write(f">{name}\n")
+            f.writelines(seq[i : i + 60] + "\n" for i in range(0, len(seq), 60))
+    gtf = folder / "genes.gtf"
+    gtf.write_text(GTF)
+    ours = gtars_stats.write_fab(fasta, folder / "digests.fab")
+    other = gtars_stats.Sequence("different", 1000)
+    collections = [
+        {"1": ours["chr1"], "2": ours["chr2"], "both": ours["chr1"]},
+        # Another genome: here "2" is a different sequence, "both" is unclear
+        {"2": other, "both": ours["chr2"], "X": other},
+    ]
+    gtars_stats.prepare_references(
+        "test1", fasta, gtf, folder / "references", collections
+    )
+    return folder / "references"
+
+
+def _write_bed(cache, bed_id, regions):
+    path = cache / bed_id[0] / bed_id[1] / f"{bed_id}.bed.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wt") as f:
+        f.writelines("\t".join(map(str, r)) + "\n" for r in regions)
+
+
+def _results(out):
+    return {r["id"]: r for r in fill_stats.read_jsonl(out.glob("results-*.jsonl"))}
+
+
+def test_sequences_are_matched_by_digest(references, tmp_path):
+    fasta = tmp_path / "acgt.fa"
+    fasta.write_text(">s\nAC\ngt\n")
+    # The example value of the refget standard
+    digests = gtars_stats.write_fab(fasta, tmp_path / "acgt.fab")
+    assert digests == {"s": ("aKF498dAxcJAqme6QYQ7EZ07-fiw8Kw2", 4)}
+
+    names = gtars_stats.load_references(references, "test1").names
+    assert names == {"chr1": "chr1", "chr2": "chr2", "1": "chr1", "2": "chr2"}
+
+
+def test_masked_chromosomes_are_matched_by_length():
+    def genome(**sequences):
+        return {k: gtars_stats.Sequence(*v) for k, v in sequences.items()}
+
+    ours = genome(chr3=("a", 10**8), chr4=("b", 10**7), chrUn=("c", 5000))
+    same_genome = genome(n3=("masked", 10**8), n4=("b", 10**7), nUn=("masked", 5000))
+    other_genome = genome(n3=("d", 10**8 + 1), n4=("e", 10**7), n5=("f", 10**7))
+    names = gtars_stats.match_names(ours, [same_genome, other_genome])
+    # Short sequences, and lengths that occur twice, are not matched by length
+    assert {k: v for k, v in names.items() if k != v} == {"n3": "chr3", "n4": "chr4"}
+
+
+def test_numbers_and_chromosome_names(references, tmp_path):
+    cache, out, ids = tmp_path / "cache", tmp_path / "out", tmp_path / "ids.tsv"
+    _write_bed(cache, "aa01", BED)
+    _write_bed(cache, "aa02", [("X", 4900, 4920), ("X", 1, 2), ("1", 1, 2)])
+    _write_bed(cache, "aa03", [("chr2", 100, 200)])
+    _write_bed(cache, "aa04", [(c.removeprefix("chr"), s, e) for c, s, e in BED])
+    ids.write_text("aa01\ttest1\naa02\ttest1\naa03\ttest1\naa04\ttest1\n")
+
+    summary = fill_stats.run(ids, references, cache, out, workers=2)
+    assert (summary["calculated"], summary["failed"]) == (3, 1)
+    failures = list(fill_stats.read_jsonl(out.glob("failures-*.jsonl")))
+    assert [f["id"] for f in failures] == ["aa02"]
+
+    row = _results(out)["aa01"]
+    assert row["number_of_regions"] == row["regions_on_reference"] == 6
+    assert row["mean_region_width"] == pytest.approx((20 + 20 + 4 * 100) / 6)
+    # GC of the regions: 0, 0, 0, 0.5, 0, 1
+    assert row["gc_content"] == pytest.approx(1.5 / 6)
+    assert {i: n for i, n in enumerate(row["gc_histogram"]) if n} == {
+        0: 4,
+        25: 1,
+        49: 1,
+    }
+    counts = {
+        "promotercore": 1,
+        "promoterprox": 1,
+        "exon": 1,
+        "intron": 1,
+        "intergenic": 1,
+        "fiveutr": 0,
+        "threeutr": 1,
+    }
+    for name, count in counts.items():
+        assert row[f"{name}_frequency"] == count, name
+        assert row[f"{name}_percentage"] == pytest.approx(count / 6), name
+    # Distances of the midpoints: 90, 150, 150, 1050, 2900
+    assert row["median_tss_dist"] == pytest.approx(150, abs=1)
+
+    # The same file with other names for the same sequences
+    other = _results(out)["aa04"]
+    for column in ("gc_histogram", "number_of_regions", *gtars_stats.STAT_COLUMNS):
+        assert other[column] == row[column], column
+
+    # A true "no answer", not a failure
+    assert _results(out)["aa03"]["median_tss_dist"] is None
+
+
+def test_restart_and_known_bad(references, tmp_path):
+    cache, out, ids = tmp_path / "cache", tmp_path / "out", tmp_path / "ids.tsv"
+    out.mkdir()
+    for bed_id in ("bb01", "bb02"):
+        _write_bed(cache, bed_id, BED)
+    ids.write_text("bb01\ttest1\nbb02\ttest1\n")
+    # An earlier run finished bb01 and was killed while it wrote bb02
+    (out / "results-old.jsonl").write_text(
+        json.dumps({"id": "bb01", "gc_content": 0.1}) + '\n{"id": "bb02", "gc_c'
+    )
+    summary = fill_stats.run(ids, references, cache, out)
+    assert (summary["already_done"], summary["calculated"]) == (1, 1)
+    assert set(_results(out)) == {"bb01", "bb02"}
+
+    failures = tmp_path / "failures.jsonl"
+    days = ["2026-12-01"] * 3 + ["2026-12-02"]
+    lines = [json.dumps({"id": "x", "date": day, "error": "e"}) + "\n" for day in days]
+    failures.write_text("".join(lines))
+    assert fill_stats.known_bad_ids([failures]) == set()
+    with open(failures, "a") as f:
+        f.write(json.dumps({"id": "x", "date": "2026-12-05", "error": "e"}) + "\n")
+    assert fill_stats.known_bad_ids([failures]) == {"x"}
+
+
+@pytest.fixture
+def database():
+    """An empty database, and a function that adds a file to it."""
+    import datetime
+
+    from bbconf.db_utils import Bed, BedStats
+    from sqlalchemy import create_engine
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.ext.compiler import compiles
+    from sqlalchemy.orm import Session
+
+    compiles(JSONB, "sqlite")(lambda *_, **__: "JSON")
+    engine = create_engine("sqlite://")
+    for model in (Bed, BedStats):
+        model.__table__.create(engine)
+
+    def add(bed_id, day=1, genome="hg38", processed=False, **stats):
+        date = datetime.datetime(2026, 1, day, tzinfo=datetime.timezone.utc)
+        with Session(engine) as session:
+            session.add(
+                Bed(
+                    id=bed_id,
+                    genome_alias=genome,
+                    processed=processed,
+                    submission_date=date,
+                    last_update_date=date,
+                )
+            )
+            session.flush()
+            row = {"number_of_regions": 5, "mean_region_width": 10.0} | stats
+            session.add(BedStats(id=bed_id, **row))
+            session.commit()
+
+    return engine, add
+
+
+def _dump(engine):
+    from bbconf.db_utils import Bed, BedStats
+    from sqlalchemy import select
+
+    with engine.connect() as conn:
+        return {
+            (model.__tablename__, row.id): dict(row._mapping)
+            for model in (Bed, BedStats)
+            for row in conn.execute(select(model.__table__))
+        }
+
+
+def test_list_selects_by_missing_numbers(database, tmp_path):
+    engine, add = database
+    add("old", 1)
+    add("new", 9)
+    add("mislabelled", 5, processed=True)
+    add("no_tss", 6, gc_content=0.4, intergenic_frequency=5)
+    add("other_genome", 7, genome="dm6")
+    add("bad", 8)
+
+    out = tmp_path / "todo.tsv"
+    fill_stats.list_files(engine, out, ["hg38"], skip={"bad"})
+    assert out.read_text() == "new\thg38\nmislabelled\thg38\nold\thg38\n"
+    fill_stats.list_files(engine, out, ["hg38"], skip={"bad"}, limit=2)
+    assert out.read_text() == "new\thg38\nmislabelled\thg38\n"
+
+
+def _write_results(folder, *bed_ids):
+    folder.mkdir(exist_ok=True)
+    with open(folder / "results-a.jsonl", "w") as f:
+        for bed_id in bed_ids:
+            stats = {column: 3 for column in gtars_stats.STAT_COLUMNS}
+            stats |= {"gc_content": 0.123456, "exon_percentage": 0.33333333}
+            stats |= {"median_tss_dist": 1234.5}
+            row = {"id": bed_id, "genome": "hg38", "number_of_regions": 5}
+            f.write(json.dumps(row | {"mean_region_width": 10.0} | stats) + "\n")
+
+
+def test_save_changes_only_empty_statistics(database, tmp_path):
+    engine, add = database
+    add("empty", processed=True, distributions={"a": 1})
+    add("not_calculated")
+    add("complete", gc_content=0.5, exon_frequency=1)
+    add("other_count", number_of_regions=6)
+    results = tmp_path / "out"
+    _write_results(results, "empty", "complete", "other_count", "not_in_database")
+    before = _dump(engine)
+
+    fill_stats.save(engine, results, dry_run=True)
+    assert _dump(engine) == before
+
+    counts = fill_stats.save(engine, results)
+    assert counts["(written)"] == 1
+    after = _dump(engine)
+    expected = {column: 3 for column in gtars_stats.STAT_COLUMNS}
+    expected |= {"gc_content": 0.1235, "exon_percentage": 0.3333}
+    expected |= {"median_tss_dist": 1234.5}
+    before["bed_stats", "empty"] |= expected
+    assert after == before
+    (saved,) = results.glob("saved-*.txt")
+    assert saved.read_text() == "empty\n"
+
+    assert fill_stats.save(engine, results)["(written)"] == 0
+    assert _dump(engine) == after
+
+    assert fill_stats.save(engine, results, replace=True)["(written)"] == 1
+    assert _dump(engine)["bed_stats", "complete"]["exon_frequency"] == 3
+
+
+def test_save_rolls_back_a_batch_with_an_unknown_id(database, tmp_path, monkeypatch):
+    engine, add = database
+    add("empty")
+    results = tmp_path / "out"
+    _write_results(results, "empty", "gone")
+    before = _dump(engine)
+    # As if the row was deleted after it was read
+    monkeypatch.setattr(fill_stats, "_save_group", lambda *_: "fill")
+    with pytest.raises(RuntimeError, match="1 rows changed, expected 2"):
+        fill_stats.save(engine, results)
+    assert _dump(engine) == before
+    assert not list(results.glob("saved-*.txt"))
