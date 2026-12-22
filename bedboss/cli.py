@@ -793,7 +793,7 @@ def download_umap(
     ),
     method: str = typer.Option(
         "umap",
-        help="Dimensionality reduction method to use. Options: 'umap', 'pca', or 'tsne'. To use UMAP, 'umap-learn' package must be installed.",
+        help="Dimensionality reduction method to use. Options: 'umap', 'pca', or 'tsne'. Needs the umap extra: pip install 'bedboss[umap]'.",
     ),
     output_format: str = typer.Option(
         "parquet",

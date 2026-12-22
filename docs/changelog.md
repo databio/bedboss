@@ -13,6 +13,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## Changed:
 - `bedboss snapshot new` now needs a reachable Qdrant server (`qdrant:` in the bedbase config). If Qdrant fails, or more than `--fail-threshold` of the indexed files have no vector, nothing is published.
+- `bedboss download-umap` needs the new `umap` extra (`pip install 'bedboss[umap]'`). `umap-learn` used to come with bbconf, which drops it in 0.19.0.
+
+## Removed:
+- The bi-vector text search scripts (`scripts/qdrant/upload_bivec/`, `scripts/bb_text_search/`) and the bi-vector option of `scripts/eval/evaluation.py`, which now runs BEDbase's text search (`hybrid_search`). bbconf 0.19.0 removes bi-vector search.
 
 # [0.14.0] - 2026-11-12
 ## Changed:

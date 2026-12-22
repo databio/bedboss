@@ -1,9 +1,8 @@
 import json
-from typing import Dict, List, Literal, Tuple
+from typing import Dict, List, Tuple
 
 import numpy as np
 from bbconf import bbagent
-from bbconf.models.bed_models import QdrantSearchResult
 from tqdm import tqdm
 
 bbagent = bbagent.BedBaseAgent(
@@ -132,41 +131,21 @@ def open_relevance_dict(path: str) -> Dict[str, List[str]]:
     return query_relevance
 
 
-def run_search_bedbase(
-    query: str, limit: int = 100, search: Literal["bivec", "semantic"] = "semantic"
-) -> List[QdrantSearchResult]:
+def run_search_bedbase(query: str, limit: int = 100) -> List[Dict]:
     """
-    Run a search in BedBase with the provided query and return the results.
-    Choose between 'bivec' or 'semantic' search.
+    Run BEDbase text search (hybrid search) for one query.
 
     :param query: the query string to search for
     :param limit: the maximum number of results to return
-    :param search: the type of search to perform, either 'bivec' or 'semantic'
 
-    :return: a dictionary with the query as key and a list of search results as value
+    :return: the search results, ordered by similarity
     """
-
-    if search == "semantic":
-        found_dict[query] = bbagent.bed.semantic_search(
-            query=query,
-            genome_alias="hg38",
-            limit=limit,
-            with_metadata=False,
-        ).model_dump()["results"]
-
-    elif search == "bivec":
-        found_dict[query] = bbagent.bed.text_to_bed_search(
-            query=query,
-            limit=limit,
-            with_metadata=False,
-        ).model_dump()["results"]
-
-    else:
-        raise ValueError(
-            f"Unknown search type provided: {search}. Choose 'bivec' or 'semantic'."
-        )
-
-    return found_dict
+    return bbagent.bed.hybrid_search(
+        query=query,
+        genome_alias="hg38",
+        limit=limit,
+        with_metadata=False,
+    ).model_dump()["results"]
 
 
 if __name__ == "__main__":
@@ -182,9 +161,7 @@ if __name__ == "__main__":
 
     found_dict = {}
     for one_query in tqdm(p.keys(), desc="Processing queries", unit="query"):
-        found_dict = run_search_bedbase(
-            one_query, limit=SEARCH_RETURN_LIMIT, search="bivec"
-        )
+        found_dict[one_query] = run_search_bedbase(one_query, limit=SEARCH_RETURN_LIMIT)
 
     eval_dict = eval(p, found_dict)
     print(eval_dict)

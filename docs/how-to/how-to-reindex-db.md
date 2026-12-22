@@ -3,7 +3,7 @@
 BEDbase uses two main vector collections:
 
 - **bed_collection**: Stores all genomic regions from the BED files for the hg38 reference genome.
-- **text_collection**: Stores text embeddings for all BED files based on their metadata.
+- **hybrid_collection**: Stores text embeddings (dense and sparse) of each BED file's metadata, used by text search.
 
 Information about whether a file is present in the vector database is stored together with its metadata in the relational database.
 This setup allows us to easily track which files are indexed in the vector database.

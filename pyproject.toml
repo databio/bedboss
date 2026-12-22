@@ -62,6 +62,11 @@ build-backend = "hatchling.build"
 include = ["bedboss"]
 
 [project.optional-dependencies]
+# bedboss download-umap (scripts/make_umap.py: UMAP, and PCA and t-SNE through
+# scikit-learn, which umap-learn brings); bbconf 0.19 no longer brings it
+umap = [
+    "umap-learn>=0.5.8",
+]
 # PEP standardization with bedMS (--standardize-pep); pulls in torch
 standardize = [
     "bedms>=0.2.0",
