@@ -1,0 +1,790 @@
+"""
+Fill in missing statistics of BED files in BEDbase: ``bedboss fill-stats``.
+
+Uploads in lite mode store only the region count and the mean width. These
+commands add GC content, TSS distance and genomic partitions with gtars:
+
+- ``prep`` builds the reference files for one genome.
+- ``list`` finds the files that lack the statistics (reads the database).
+- ``run`` calculates them and writes result files (no database).
+- ``save`` writes the results to the database.
+- ``nightly`` does all of it for the newest files.
+
+Heavy imports (gtars, sqlalchemy, the bbconf agent) are deferred into the
+functions that need them, so importing this module for its CLI app stays cheap.
+"""
+
+import json
+import logging
+import math
+import multiprocessing
+import os
+import signal
+import socket
+import sys
+import time
+from collections import Counter
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable, Iterator, Optional
+
+import typer
+
+from bedboss.const import PKG_NAME
+
+_LOGGER = logging.getLogger(PKG_NAME)
+
+DEFAULT_GENOMES = "hg38,hg19,mm10"
+
+# A file that fails on this many different dates is known bad and is not tried
+# again. Dates, not tries, so that one night of network trouble hides nothing.
+KNOWN_BAD_DATES = 3
+
+BED_FILE_URL = "https://api.bedbase.org/v1/objects/bed.{id}.bed_file/access/http/bytes"
+DOWNLOAD_TRIES = 3
+
+SEQCOL_URL = "https://api.refgenie.org/seqcol"
+
+SAVE_BATCH = 500
+SAVE_PAUSE = 0.2  # seconds; the database is small and serves the website
+
+READ_ONLY = "-c default_transaction_read_only=on"
+
+
+# --------------------------------------------------------------------------- #
+# CLI sub-app: ``bedboss fill-stats ...`` (registered in bedboss/cli.py).
+# --------------------------------------------------------------------------- #
+
+fill_stats_app = typer.Typer(
+    pretty_exceptions_short=False,
+    pretty_exceptions_show_locals=False,
+    help="Fill in missing statistics (GC content, TSS distance, partitions) with gtars.",
+)
+
+
+@fill_stats_app.command("prep", help="Build the reference files for one genome.")
+def prep_command(
+    genome: str = typer.Option(..., help="Genome name as in BEDbase, e.g. hg38"),
+    fasta: Path = typer.Option(
+        ..., exists=True, help="Genome FASTA, plain or gzipped; not hard-masked"
+    ),
+    gtf: Path = typer.Option(
+        ..., exists=True, help="Gene annotation GTF, plain or gzipped"
+    ),
+    references: Path = typer.Option(
+        ..., help="Reference folder; files go in a subfolder named after the genome"
+    ),
+):
+    from bedboss.bedstat.gtars_stats import prepare_references
+
+    folder = prepare_references(
+        genome, fasta, gtf, references, fetch_sequence_collections()
+    )
+    print(f"Wrote {folder}")
+
+
+@fill_stats_app.command(
+    "list",
+    help="List BED files that have no full statistics, newest first. "
+    "Only reads the database.",
+)
+def list_command(
+    bedbase_config: Path = typer.Option(
+        ..., exists=True, help="Path to the bedbase config file"
+    ),
+    output: Path = typer.Option(..., help="File to write: id<TAB>genome"),
+    genomes: str = typer.Option(DEFAULT_GENOMES, help="Genomes, separated by commas"),
+    include_complete: bool = typer.Option(
+        False, help="Also list files that already have the statistics"
+    ),
+    failures: Optional[Path] = typer.Option(
+        None,
+        exists=True,
+        help=f"Failures file; skip ids that failed on {KNOWN_BAD_DATES} dates",
+    ),
+    limit: Optional[int] = typer.Option(None, min=1, help="List at most this many"),
+):
+    engine = open_engine(bedbase_config)
+    skip = known_bad_ids([failures]) if failures else set()
+    counts = list_files(
+        engine, output, genomes.split(","), include_complete, skip, limit
+    )
+    for genome, count in counts.items():
+        print(f"{genome}: {count:,}")
+    print(f"Wrote {counts.total():,} ids to {output}")
+
+
+@fill_stats_app.command(
+    "run",
+    help="Calculate the statistics of the listed files. Does not use the database. "
+    "Run it again with the same --out to continue where it stopped.",
+)
+def run_command(
+    ids: Path = typer.Option(..., exists=True, help="File from `list`: id<TAB>genome"),
+    references: Path = typer.Option(..., exists=True, help="Folder made by `prep`"),
+    bed_cache: Optional[Path] = typer.Option(
+        None,
+        exists=True,
+        help="Folder with <id[0]>/<id[1]>/<id>.bed.gz. It is only read; missing "
+        "files are downloaded to --out and deleted after use",
+    ),
+    out: Path = typer.Option(..., help="Folder for the results and failures files"),
+    workers: int = typer.Option(1, min=1, help="Number of worker processes"),
+):
+    summary = run(ids, references, bed_cache, out, workers)
+    print(json.dumps(summary))
+
+
+@fill_stats_app.command(
+    "save",
+    help="Write the results of `run` to the database. Files that already have "
+    "statistics are left alone. Saving twice changes nothing.",
+)
+def save_command(
+    bedbase_config: Path = typer.Option(
+        ..., exists=True, help="Path to the bedbase config file"
+    ),
+    results: Path = typer.Option(..., exists=True, help="The --out folder of `run`"),
+    dry_run: bool = typer.Option(False, help="Only show what would be saved"),
+    replace: bool = typer.Option(
+        False, help="Also overwrite statistics that are already stored"
+    ),
+):
+    if not dry_run:
+        refuse_if_locked()
+    engine = open_engine(bedbase_config)
+    print(f"Missing before: {len(missing_ids(engine)):,}")
+    counts = save(engine, results, dry_run, replace)
+    for group, count in counts.items():
+        print(f"{group}: {count:,}")
+    if not dry_run:
+        print(f"Missing after: {len(missing_ids(engine)):,}")
+
+
+@fill_stats_app.command(
+    "nightly", help="List, run and save the newest files without statistics."
+)
+def nightly_command(
+    bedbase_config: Path = typer.Option(
+        ..., exists=True, help="Path to the bedbase config file"
+    ),
+    references: Path = typer.Option(..., exists=True, help="Folder made by `prep`"),
+    bed_cache: Optional[Path] = typer.Option(
+        None, exists=True, help="Folder with <id[0]>/<id[1]>/<id>.bed.gz; only read"
+    ),
+    state: Path = typer.Option(..., help="Folder for the history and failures"),
+    genomes: str = typer.Option(DEFAULT_GENOMES, help="Genomes, separated by commas"),
+    limit: int = typer.Option(10_000, min=1, help="Try at most this many files"),
+    workers: int = typer.Option(1, min=1, help="Number of worker processes"),
+    save_results: bool = typer.Option(
+        True, "--save/--no-save", help="Write the results to the database"
+    ),
+):
+    if save_results:
+        refuse_if_locked()
+    # Without this, a time limit would end the run with no line in the history
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    record = nightly(
+        lambda: open_engine(bedbase_config),
+        references,
+        bed_cache,
+        state,
+        genomes.split(","),
+        limit,
+        workers,
+        save_results,
+    )
+    print(json.dumps(record))
+    raise typer.Exit(record["exit_code"])
+
+
+# --------------------------------------------------------------------------- #
+# Database
+# --------------------------------------------------------------------------- #
+
+
+def refuse_if_locked() -> None:
+    """Stop if the user's shell asks for read-only database sessions."""
+    if "default_transaction_read_only=on" in os.environ.get("PGOPTIONS", ""):
+        raise RuntimeError("PGOPTIONS says read-only. Unset it to save.")
+
+
+def open_engine(bedbase_config: str | Path):
+    """
+    Connect to the database through bbconf, in a read-only session.
+
+    BedBaseAgent creates missing tables when it starts; the setting makes
+    Postgres refuse that, and every other write.
+
+    Args:
+        bedbase_config: Path to the bedbase config file.
+
+    Returns:
+        SQLAlchemy engine.
+    """
+    os.environ["PGOPTIONS"] = READ_ONLY
+
+    from bbconf import BedBaseAgent
+
+    return BedBaseAgent(str(bedbase_config), init_ml=False).config.db_engine.engine
+
+
+def list_files(
+    engine,
+    output: Path,
+    genomes: list[str],
+    include_complete: bool = False,
+    skip: set[str] = frozenset(),
+    limit: int | None = None,
+) -> Counter:
+    """
+    Write the ids of files without full statistics, newest first.
+
+    A file lacks them if its GC content is null, because ``run`` always fills
+    that column. A null TSS distance can be a true answer. ``Bed.processed`` is
+    not used: it is wrong for thousands of files.
+
+    Args:
+        engine: SQLAlchemy engine.
+        output: File to write: id<TAB>genome.
+        genomes: Values of Bed.genome_alias to include.
+        include_complete: Also list files that have the statistics.
+        skip: Ids to leave out.
+        limit: List at most this many files.
+
+    Returns:
+        Number of files listed, by genome.
+    """
+    from bbconf.db_utils import Bed, BedStats
+    from sqlalchemy import func, select
+
+    in_scope = Bed.genome_alias.in_(genomes)
+    query = (
+        select(Bed.id, Bed.genome_alias)
+        .join(BedStats, BedStats.id == Bed.id)
+        .where(in_scope)
+        .order_by(Bed.submission_date.desc(), Bed.id)
+    )
+    if not include_complete:
+        query = query.where(BedStats.gc_content.is_(None))
+    if limit:
+        # Enough rows even if every skipped id is among the newest
+        query = query.limit(limit + len(skip))
+
+    counts = Counter()
+    with engine.connect() as conn, open(output, "w", encoding="utf-8") as f:
+        rows = conn.execution_options(yield_per=10_000).execute(query)
+        for bed_id, genome in rows:
+            if bed_id in skip:
+                continue
+            f.write(f"{bed_id}\t{genome}\n")
+            counts[genome] += 1
+            if limit and counts.total() >= limit:
+                break
+        rows.close()
+
+        # Neither group is listed, so at least say how many there are
+        no_row = conn.scalar(
+            select(func.count())
+            .select_from(Bed)
+            .outerjoin(BedStats, BedStats.id == Bed.id)
+            .where(in_scope, BedStats.id.is_(None))
+        )
+        partial = conn.scalar(
+            select(func.count())
+            .select_from(Bed)
+            .join(BedStats, BedStats.id == Bed.id)
+            .where(
+                in_scope,
+                BedStats.gc_content.is_not(None),
+                BedStats.intergenic_frequency.is_(None),
+            )
+        )
+    print(f"Not listed: {no_row:,} files with no bed_stats row")
+    print(f"Not listed: {partial:,} files with GC content but no partitions")
+    return counts
+
+
+def missing_ids(engine, genomes: Iterable[str] = DEFAULT_GENOMES.split(",")) -> set:
+    """Ids of all files in these genomes without full statistics."""
+    from bbconf.db_utils import Bed, BedStats
+    from sqlalchemy import select
+
+    query = (
+        select(Bed.id)
+        .join(BedStats, BedStats.id == Bed.id)
+        .where(Bed.genome_alias.in_(list(genomes)), BedStats.gc_content.is_(None))
+    )
+    with engine.connect() as conn:
+        return set(conn.scalars(query))
+
+
+def save(
+    engine, results: Path, dry_run: bool = False, replace: bool = False
+) -> Counter:
+    """
+    Write the results of ``run`` to the bed_stats table.
+
+    Only STAT_COLUMNS are written, always all of them together, so that no row
+    mixes numbers from two methods. The ids that were changed are written to
+    ``saved-<time>.txt`` in the results folder, for an undo.
+
+    Args:
+        engine: SQLAlchemy engine.
+        results: The output folder of ``run``.
+        dry_run: Only count, and write nothing.
+        replace: Also update rows that already have statistics.
+
+    Returns:
+        Number of files in each group.
+    """
+    from bbconf.db_utils import BedStats
+    from sqlalchemy import bindparam, select, update
+
+    from bedboss.bedstat.gtars_stats import STAT_COLUMNS
+
+    table = BedStats.__table__
+    stmt = (
+        update(table)
+        .where(table.c.id == bindparam("bed_id"))
+        .values({c: bindparam(f"new_{c}") for c in STAT_COLUMNS})
+    )
+    stored_columns = [table.c[c] for c in ("id", "number_of_regions", *STAT_COLUMNS)]
+    stored_columns.append(table.c.mean_region_width)
+
+    calculated = {row["id"]: row for row in read_jsonl(results.glob("results-*.jsonl"))}
+    writer = engine.execution_options(postgresql_readonly=False)
+    now = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    counts = Counter()
+    examples = []
+    order = sorted(calculated)
+    for start in range(0, len(order), SAVE_BATCH):
+        ids = order[start : start + SAVE_BATCH]
+        with engine.connect() as conn:
+            query = select(*stored_columns).where(table.c.id.in_(ids))
+            stored = {row.id: row._mapping for row in conn.execute(query)}
+        to_write, mismatches = [], []
+        for bed_id in ids:
+            row = calculated[bed_id]
+            group = _save_group(row, stored.get(bed_id), STAT_COLUMNS)
+            counts[group] += 1
+            if group == "count differs":
+                mismatches.append(row)
+            elif group == "fill" or (group == "has statistics" and replace):
+                to_write.append(row)
+            if bed_id in stored and not math.isclose(
+                row["mean_region_width"],
+                stored[bed_id]["mean_region_width"] or 0,
+                rel_tol=1e-4,
+                abs_tol=0.01,
+            ):
+                counts["(mean width differs)"] += 1
+        if dry_run:
+            examples += to_write[: 5 - len(examples)]
+            continue
+
+        with open(results / f"failures-save-{now}.jsonl", "a", encoding="utf-8") as f:
+            for row in mismatches:
+                error = "number of regions differs from the stored one"
+                f.write(json.dumps(_failure(row["id"], row["genome"], error)) + "\n")
+        if not to_write:
+            continue
+        with writer.begin() as conn:
+            changed = conn.execute(
+                stmt, [_database_values(row, STAT_COLUMNS) for row in to_write]
+            ).rowcount
+            if changed != len(to_write):  # the exception rolls the batch back
+                raise RuntimeError(f"{changed} rows changed, expected {len(to_write)}")
+            # Before the commit, so that no saved id can be missing from the file
+            with open(results / f"saved-{now}.txt", "a", encoding="utf-8") as f:
+                f.writelines(f"{row['id']}\n" for row in to_write)
+        counts["(written)"] += len(to_write)
+        time.sleep(SAVE_PAUSE)
+    for row in examples:
+        print(json.dumps(_database_values(row, STAT_COLUMNS)))
+    return counts
+
+
+def _save_group(row: dict, stored: dict | None, columns: Iterable[str]) -> str:
+    if stored is None:
+        return "no row"
+    if stored["number_of_regions"] not in (None, row["number_of_regions"]):
+        return "count differs"
+    if stored["gc_content"] is None:
+        return "fill"
+    new = _database_values(row, columns)
+    if all(stored[c] == new[f"new_{c}"] for c in columns):
+        return "same"
+    return "has statistics"
+
+
+def _database_values(row: dict, columns: Iterable[str]) -> dict:
+    """Parameters of the update statement. The only place that rounds numbers."""
+    values = {"bed_id": row["id"]}
+    for column in columns:
+        value = row[column]
+        if column == "gc_content" or column.endswith("_percentage"):
+            value = round(value, 4)
+        values[f"new_{column}"] = value
+    return values
+
+
+# --------------------------------------------------------------------------- #
+# Nightly run
+# --------------------------------------------------------------------------- #
+
+
+def nightly(
+    connect,
+    references: Path,
+    bed_cache: Path | None,
+    state: Path,
+    genomes: list[str],
+    limit: int,
+    workers: int,
+    save_results: bool,
+) -> dict:
+    """
+    List, run and save the newest files without statistics.
+
+    One line is added to ``history.jsonl`` in the state folder, also when the
+    run crashes. A number that is not known is null.
+
+    Args:
+        connect: Function that returns a SQLAlchemy engine.
+        references: Folder made by ``prep``.
+        bed_cache: Folder with BED files, or None.
+        state: Folder for the history, the failures and one folder per night.
+        genomes: Values of Bed.genome_alias to include.
+        limit: Try at most this many files.
+        workers: Number of worker processes.
+        save_results: Write the results to the database.
+
+    Returns:
+        The line added to the history.
+    """
+    started = datetime.now(timezone.utc)
+    night = state / "nights" / started.strftime("%Y%m%dT%H%M%S")
+    night.mkdir(parents=True)
+    failures = state / "failures.jsonl"
+    failures.touch()
+    keys = "tried computed written new_failures known_bad still_missing error".split()
+    record = {
+        "started_at": started.isoformat(timespec="seconds"),
+        "finished_at": None,
+        "exit_code": 1,
+        "saved": save_results,
+        **dict.fromkeys(keys),
+    }
+    try:
+        engine = connect()
+        failed_before = {row["id"] for row in read_jsonl([failures])}
+        skip = known_bad_ids([failures])
+        listed = list_files(engine, night / "ids.tsv", genomes, skip=skip, limit=limit)
+        record["tried"] = listed.total()
+
+        summary = run(night / "ids.tsv", references, bed_cache, night, workers)
+        record["computed"] = summary["calculated"]
+        try:
+            if save_results:
+                record["written"] = save(engine, night)["(written)"]
+        finally:
+            tonight = list(read_jsonl(night.glob("failures-*.jsonl")))
+            with open(failures, "a", encoding="utf-8") as f:
+                f.writelines(json.dumps(row) + "\n" for row in tonight)
+        record["new_failures"] = len({row["id"] for row in tonight} - failed_before)
+
+        missing = missing_ids(engine, genomes)
+        record["still_missing"] = len(missing)
+        record["known_bad"] = len(known_bad_ids([failures]) & missing)
+        mostly_failed = listed.total() >= 5 and len(tonight) > listed.total() / 2
+        record["exit_code"] = int(mostly_failed)
+    except BaseException as err:
+        _LOGGER.exception("The nightly run stopped")
+        record["error"] = f"{type(err).__name__}: {err}"[:500]
+        if isinstance(err, SystemExit) and err.code:
+            record["exit_code"] = err.code
+    finally:
+        record["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with open(state / "history.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+    return record
+
+
+# --------------------------------------------------------------------------- #
+# Calculation
+# --------------------------------------------------------------------------- #
+
+
+def run(
+    ids: Path,
+    references: Path,
+    bed_cache: Path | None,
+    out: Path,
+    workers: int = 1,
+) -> dict:
+    """
+    Calculate the statistics of the listed files.
+
+    Every call writes its own results and failures files in ``out``, so many
+    SLURM tasks can share the folder. Ids with a result in ``out`` are skipped.
+
+    Args:
+        ids: File with id<TAB>genome lines.
+        references: Folder made by ``prep``.
+        bed_cache: Folder with BED files, or None to download all of them.
+        out: Folder for the results and failures files.
+        workers: Number of worker processes.
+
+    Returns:
+        Counts and the time taken.
+    """
+    from bedboss.bedstat.gtars_stats import load_references
+
+    started = time.monotonic()
+    listed = read_ids(ids)
+    out.mkdir(parents=True, exist_ok=True)
+    done = {row["id"] for row in read_jsonl(out.glob("results-*.jsonl"))}
+    failed = {row["id"] for row in read_jsonl(out.glob("failures-*.jsonl"))}
+    todo = [item for item in listed.items() if item[0] not in done]
+    todo.sort(key=lambda item: item[0] in failed)  # new ids first; the sort is stable
+    _LOGGER.info(f"{len(listed):,} files listed, {len(todo):,} to calculate")
+
+    # A bad reference folder stops the run here, not once per file
+    for genome in sorted({genome for _, genome in todo}):
+        load_references(references, genome)
+
+    tag = _run_tag()
+    downloads = out / f"downloads-{tag}"
+    counts = Counter()
+    with (
+        open(out / f"results-{tag}.jsonl", "a", encoding="utf-8") as results_file,
+        open(out / f"failures-{tag}.jsonl", "a", encoding="utf-8") as failures_file,
+    ):
+        for row in _calculate_all(todo, references, bed_cache, downloads, workers):
+            is_failure = "error" in row
+            file = failures_file if is_failure else results_file
+            file.write(json.dumps(row) + "\n")
+            file.flush()
+            counts["failed" if is_failure else "calculated"] += 1
+            if counts.total() % 1000 == 0:
+                _LOGGER.info(f"{counts.total():,} of {len(todo):,} files done")
+    if downloads.exists():
+        for leftover in downloads.iterdir():  # from workers that died
+            leftover.unlink()
+        downloads.rmdir()
+
+    return {
+        "listed": len(listed),
+        "already_done": len(listed) - len(todo),
+        "calculated": counts["calculated"],
+        "failed": counts["failed"],
+        "seconds": round(time.monotonic() - started, 1),
+    }
+
+
+def _calculate_all(
+    todo: list[tuple[str, str]],
+    references: Path,
+    bed_cache: Path | None,
+    downloads: Path,
+    workers: int,
+) -> Iterator[dict]:
+    """Yield one result or failure per file. Survives the death of a worker."""
+    queue = iter(todo)
+    remaining = len(todo)
+    while remaining:
+        pending = {}
+        finished = 0
+        # Processes, not threads: the gtars calls hold Python's lock
+        with ProcessPoolExecutor(
+            workers,
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=_init_worker,
+            initargs=(references, bed_cache, downloads),
+        ) as pool:
+            try:
+                while True:
+                    while len(pending) < 2 * workers:
+                        item = next(queue, None)
+                        if item is None:
+                            break
+                        pending[pool.submit(_calculate_one, *item)] = item
+                    if not pending:
+                        break
+                    ready, _ = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in ready:
+                        row = future.result()
+                        del pending[future]
+                        finished += 1
+                        remaining -= 1
+                        yield row
+            except BrokenProcessPool:
+                _LOGGER.error(f"A worker died with {len(pending)} files in progress")
+        # Empty unless a worker died. Any of these files may be the cause.
+        for bed_id, genome in pending.values():
+            remaining -= 1
+            yield _failure(bed_id, genome, "a worker process died")
+        if pending and not finished:
+            raise RuntimeError("Workers die before they finish a single file")
+
+
+_worker: dict = {}
+
+
+def _init_worker(references: Path, bed_cache: Path | None, downloads: Path) -> None:
+    _worker.update(
+        references=references, bed_cache=bed_cache, downloads=downloads, open={}
+    )
+
+
+def _calculate_one(bed_id: str, genome: str) -> dict:
+    from bedboss.bedstat.gtars_stats import calculate_stats, load_references
+
+    try:
+        if genome not in _worker["open"]:
+            _worker["open"][genome] = load_references(_worker["references"], genome)
+        refs = _worker["open"][genome]
+        started = time.monotonic()
+
+        stats = None
+        source = "cache"
+        cached = _cached_path(_worker["bed_cache"], bed_id)
+        if cached is not None and cached.is_file():
+            try:
+                stats = calculate_stats(cached, refs)
+            except ValueError:
+                raise
+            except BaseException as err:  # a damaged copy: try a fresh one
+                _LOGGER.warning(f"{bed_id}: can't use the cached copy ({err})")
+        if stats is None:
+            source = "download"
+            path = _worker["downloads"] / f"{bed_id}.bed.gz"
+            try:
+                _download(bed_id, path)
+                stats = calculate_stats(path, refs)
+            finally:
+                path.unlink(missing_ok=True)
+        return {
+            "id": bed_id,
+            "genome": genome,
+            **stats,
+            "source": source,
+            "seconds": round(time.monotonic() - started, 4),
+        }
+    except KeyboardInterrupt:
+        raise
+    except BaseException as err:  # Rust panics are not normal exceptions
+        return _failure(bed_id, genome, f"{type(err).__name__}: {err}")
+
+
+def _failure(bed_id: str, genome: str, error: str) -> dict:
+    return {
+        "id": bed_id,
+        "genome": genome,
+        "date": datetime.now(timezone.utc).date().isoformat(),
+        "error": error[:500],
+    }
+
+
+def _cached_path(bed_cache: Path | None, bed_id: str) -> Path | None:
+    if bed_cache is None:
+        return None
+    return bed_cache / bed_id[0] / bed_id[1] / f"{bed_id}.bed.gz"
+
+
+def _download(bed_id: str, path: Path) -> None:
+    """Download a BED file from BEDbase. Network and server errors are retried."""
+    import requests
+
+    path.parent.mkdir(exist_ok=True)
+    for attempt in range(1, DOWNLOAD_TRIES + 1):
+        try:
+            with requests.get(
+                BED_FILE_URL.format(id=bed_id), stream=True, timeout=60
+            ) as response:
+                response.raise_for_status()
+                with open(path, "wb") as f:
+                    for chunk in response.iter_content(1024 * 1024):
+                        f.write(chunk)
+            return
+        except requests.RequestException as err:
+            status = getattr(err.response, "status_code", None)
+            if attempt == DOWNLOAD_TRIES or (status is not None and status < 500):
+                raise
+            time.sleep(5 * attempt)
+
+
+def fetch_sequence_collections() -> Iterator[dict]:
+    """Yield the sequences by name of each collection that refgenie has."""
+    import requests
+
+    from bedboss.bedstat.gtars_stats import Sequence
+
+    def get(path):
+        response = requests.get(f"{SEQCOL_URL}/{path}", timeout=60)
+        response.raise_for_status()
+        return response.json()
+
+    listing = get("list/collection?page_size=1000")
+    if len(listing["results"]) != listing["pagination"]["total"]:
+        raise RuntimeError("refgenie did not list all of its sequence collections")
+    for digest in listing["results"]:
+        collection = get(f"collection/{digest}?level=2")
+        digests = (d.removeprefix("SQ.") for d in collection["sequences"])
+        sequences = map(Sequence, digests, collection["lengths"])
+        yield dict(zip(collection["names"], sequences, strict=True))
+
+
+# --------------------------------------------------------------------------- #
+# Files
+# --------------------------------------------------------------------------- #
+
+
+def read_ids(path: Path) -> dict[str, str]:
+    """Read id<TAB>genome lines. The order is kept and repeats are dropped."""
+    ids = {}
+    with open(path, encoding="utf-8") as f:
+        for number, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            fields = line.split()
+            if len(fields) != 2:
+                raise ValueError(f"{path}, line {number}: expected id<TAB>genome")
+            ids.setdefault(fields[0], fields[1])
+    return ids
+
+
+def read_jsonl(paths: Iterable[Path]) -> Iterator[dict]:
+    """Read JSONL files. A last line that was cut off by a crash is ignored."""
+    for path in sorted(paths):
+        with open(path, encoding="utf-8") as f:
+            for number, line in enumerate(f, 1):
+                if not line.endswith("\n"):
+                    _LOGGER.warning(f"{path}: ignored the unfinished line {number}")
+                    break
+                yield json.loads(line)
+
+
+def known_bad_ids(failure_files: Iterable[Path]) -> set[str]:
+    """Ids that failed on KNOWN_BAD_DATES or more different dates."""
+    dates: dict[str, set[str]] = {}
+    for row in read_jsonl(failure_files):
+        dates.setdefault(row["id"], set()).add(row["date"])
+    return {bed_id for bed_id, days in dates.items() if len(days) >= KNOWN_BAD_DATES}
+
+
+def _run_tag() -> str:
+    parts = [
+        datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S"),
+        socket.gethostname().split(".")[0],
+        str(os.getpid()),
+    ]
+    parts += [
+        os.environ[name]
+        for name in ("SLURM_JOB_ID", "SLURM_ARRAY_TASK_ID")
+        if name in os.environ
+    ]
+    return "-".join(parts)
