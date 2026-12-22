@@ -8,7 +8,8 @@ A snapshot is six Parquet files and a JSON manifest:
   reference genomes that each BED file fits, by tier, best fit first;
   ``genomes`` maps the names in those lists to genome digests.
 - ``embeddings`` (region2vec) comes from Qdrant. It is read just after the
-  Postgres snapshot closes, then limited to the ids in that run's metadata file.
+  Postgres snapshot closes, then limited to the ids that run's metadata file
+  marks ``file_indexed``.
 
 Two-phase flow with a clean bedboss/bbconf boundary:
 
@@ -453,6 +454,7 @@ class TierLists:
 
     def __init__(self, genomes: list[tuple[str, str]]):
         """``genomes`` is ``(name, digest)`` pairs sorted by name."""
+        self._pairs = genomes
         self.names = [name for name, _ in genomes]
         self._genome_code = {digest: i for i, (_, digest) in enumerate(genomes)}
         self._bed_code: dict[str, int] = {}
@@ -478,6 +480,7 @@ class TierLists:
         import numpy as np
 
         self._listed = np.zeros(len(self._bed_code), bool)
+        self.used_genomes: list[tuple[str, str]] = []
         if not self._batches:
             return
         columns = list(zip(*self._batches))
@@ -486,6 +489,7 @@ class TierLists:
         bed, genome, tier, xs, oobr, sequence_fit = (
             np.concatenate(columns.pop(0)) for _ in range(6)
         )
+        self.used_genomes = [self._pairs[g] for g in np.unique(genome).tolist()]
         for score in (xs, oobr, sequence_fit):
             np.negative(score, out=score)  # descending
         # one group for each file and tier
@@ -612,13 +616,6 @@ def build_exports(
     genomes = check_genomes(
         conn.execute(select(ReferenceGenome.alias, ReferenceGenome.digest)).all()
     )
-    path = out_dir / f"bedbase_genomes_{date_str}.parquet"
-    write_parquet_batches(
-        path, pa.schema([("genome", pa.string()), ("digest", pa.string())]), [genomes]
-    )
-    genomes_record = file_record(path, "genomes", len(genomes))
-    _LOGGER.info(f"Exported genomes: {len(genomes)} rows -> {path.name}")
-
     # Each is one unordered scan. Never add ORDER BY or GROUP BY, and never join
     # bed_stats or genome_ref_stats to bed: ORDER BY hung this export in August
     # 2026.
@@ -635,6 +632,7 @@ def build_exports(
         tiers = None
         if file_type == "stats":
             tiers = read_tier_lists(conn, genomes, fail_threshold)
+            used_genomes = tiers.used_genomes
             schema = stats_schema(plan)
 
         log_scan_cost(conn, file_type, plan)
@@ -665,7 +663,15 @@ def build_exports(
             f"{record['file_size'] / 1e6:.1f} MB, sha256={record['checksum'][:12]}…"
         )
 
-    records.append(genomes_record)
+    # Only genomes with a fit row: reference_genomes has hundreds that no file was
+    # compared with, many with just a digest as their name.
+    path = out_dir / f"bedbase_genomes_{date_str}.parquet"
+    schema = pa.schema([("genome", pa.string()), ("digest", pa.string())])
+    rows_written = write_parquet_batches(path, schema, [used_genomes])
+    records.append(file_record(path, "genomes", rows_written))
+    _LOGGER.info(
+        f"Exported genomes: {rows_written} of {len(genomes)} have fit rows -> {path.name}"
+    )
     return records
 
 
@@ -728,8 +734,9 @@ def build_embeddings(
     """
     Write the embeddings Parquet file: one row per BED file with an embedding.
 
-    Only ids in this run's metadata file are written, and its ``file_indexed``
-    column says which of them must have a vector.
+    Only ids that this run's metadata file marks ``file_indexed`` are written.
+    Qdrant also holds leftover vectors of other files: some are from genomes the
+    model was not trained on, and some are all zeros.
 
     Returns the same per-file record as ``build_exports``, plus ``extra``, which
     goes into the manifest entry.
@@ -751,15 +758,15 @@ def build_embeddings(
     )
     path = Path(out_dir) / f"bedbase_embeddings_{date_str}.parquet"
     written_ids: set[str] = set()
-    unknown = 0
+    dropped = 0
 
-    def known_batches():
-        nonlocal unknown
+    def indexed_batches():
+        nonlocal dropped
         for page in scroll_embeddings(client, collection):
             batch = []
             for bed_id, vector in page:
-                if bed_id not in known_ids:
-                    unknown += 1
+                if bed_id not in indexed_ids:
+                    dropped += 1
                     continue
                 if bed_id in written_ids:
                     raise RuntimeError(f"Qdrant returned {bed_id} more than once.")
@@ -779,13 +786,11 @@ def build_embeddings(
     start = time.monotonic()
     # Dictionary encoding makes float vectors larger, not smaller.
     rows_written = write_parquet_batches(
-        path, schema, known_batches(), use_dictionary=False
+        path, schema, indexed_batches(), use_dictionary=False
     )
     scroll_time = time.monotonic() - start
-    _LOGGER.info(f"  dropped {unknown} points whose id is not in the metadata file")
-    check_completeness(
-        len(indexed_ids & written_ids), len(indexed_ids), fail_threshold
-    )
+    _LOGGER.info(f"  dropped {dropped} points not marked file_indexed")
+    check_completeness(rows_written, len(indexed_ids), fail_threshold)
 
     record = file_record(path, "embeddings", rows_written)
     record["extra"] = {

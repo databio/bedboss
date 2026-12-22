@@ -106,6 +106,11 @@ def test_tier_lists_order_scattered_rows():
     assert tiers.lists("bed3") == ([], [], [])
 
 
+def test_used_genomes_leaves_out_genomes_without_rows():
+    tiers = _tier_lists([[("bed1", "dig3", 1, 1.0, 1.0, 1.0)]])
+    assert tiers.used_genomes == [("c", "dig3")]
+
+
 def test_stats_keep_null_and_empty_tiers_apart(tmp_path):
     tiers = _tier_lists([[("bed1", "dig1", 2, 1.0, 1.0, 1.0)]])
     plan = snapshot.stats_plan()
@@ -139,9 +144,10 @@ def test_genome_names_must_be_unique():
 
 
 def test_embeddings_match_their_ids(client, ids, tmp_path):
-    # the first 100 points are not in the metadata; 5 files have no embedding
+    # Points 0-49 are not in the metadata and 50-99 are leftovers, not marked
+    # file_indexed. 5 files have no point at all.
     known = ids[100:]
-    without = [uuid.uuid4().hex for _ in range(5)]
+    without = ids[50:100] + [uuid.uuid4().hex for _ in range(5)]
     record = _build(
         client, tmp_path, [(i, True) for i in known] + [(i, False) for i in without]
     )

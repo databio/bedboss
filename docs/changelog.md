@@ -7,8 +7,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## Added:
 - `bedboss snapshot new` writes three more Parquet files: `stats`, `genomes` and `embeddings`.
   - `stats` has every scalar column of `bed_stats`, plus `tier1_genomes`, `tier2_genomes` and `tier3_genomes`: the reference genomes each file fits, best first.
-  - `genomes` maps the genome names in those lists to digests.
-  - `embeddings` has the region2vec vectors. The file records its `model` and `dimension`, and the manifest also counts the files that have no embedding.
+  - `genomes` gives the name and digest of each genome that files were compared with.
+  - `embeddings` has the region2vec vectors of the files marked `file_indexed`. The file records its `model` and `dimension`, and the manifest also counts the files that have no embedding.
 - `bedboss snapshot new` logs each table's size, query plan, and count and scan times.
 
 ## Changed:
