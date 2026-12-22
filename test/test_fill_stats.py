@@ -181,13 +181,14 @@ def database():
     for model in (Bed, BedStats):
         model.__table__.create(engine)
 
-    def add(bed_id, day=1, genome="hg38", processed=False, **stats):
+    def add(bed_id, day=1, genome="hg38", processed=False, digest=None, **stats):
         date = datetime.datetime(2026, 1, day, tzinfo=datetime.timezone.utc)
         with Session(engine) as session:
             session.add(
                 Bed(
                     id=bed_id,
                     genome_alias=genome,
+                    genome_digest=digest,
                     processed=processed,
                     submission_date=date,
                     last_update_date=date,
@@ -221,10 +222,12 @@ def test_list_selects_by_missing_numbers(database, tmp_path):
     add("no_tss", 6, gc_content=0.4, intergenic_frequency=5)
     add("other_genome", 7, genome="dm6")
     add("bad", 8)
+    add("hg19_called_hg38", 9, digest="wdpZbFN0pd92H2VeKZBAp3riQN4nJXkK")
 
     out = tmp_path / "todo.tsv"
     fill_stats.list_files(engine, out, ["hg38"], skip={"bad"})
     assert out.read_text() == "new\thg38\nmislabelled\thg38\nold\thg38\n"
+    assert fill_stats.missing_ids(engine) == {"new", "mislabelled", "old", "bad"}
     fill_stats.list_files(engine, out, ["hg38"], skip={"bad"}, limit=2)
     assert out.read_text() == "new\thg38\nmislabelled\thg38\n"
 

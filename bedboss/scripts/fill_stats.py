@@ -42,6 +42,16 @@ DEFAULT_GENOMES = "hg38,hg19,mm10"
 # again. Dates, not tries, so that one night of network trouble hides nothing.
 KNOWN_BAD_DATES = 3
 
+# BEDbase calls files on these references hg38, because their names say GRCh38 or
+# look like it. The sequences are from other genomes, so statistics against hg38
+# would be wrong. Remove this when the labels are fixed.
+WRONGLY_HG38_DIGESTS = {
+    "vRjC5qM1Tc-fFjJo0TGRw4CVjFhmLG0f": "hg18",  # GRCh38-igenomes-build36-3-ncbi
+    "wdpZbFN0pd92H2VeKZBAp3riQN4nJXkK": "hg19",  # GRCh38-igenomes-build37-1-ncbi
+    "Dx_M8skbJqROkfXhhQRtWejcCyewRbdL": "hg19",  # GRCh38-igenomes-build37-2-ncbi
+    "JL56x8L1q1Fs_-jHvZxBG01Vitac-CmO": "mm10",  # GRCm38.p6-fasta-genomic-GCA-ncbi
+}
+
 BED_FILE_URL = "https://api.bedbase.org/v1/objects/bed.{id}.bed_file/access/http/bytes"
 DOWNLOAD_TRIES = 3
 
@@ -231,6 +241,20 @@ def open_engine(bedbase_config: str | Path):
     return BedBaseAgent(str(bedbase_config), init_ml=False).config.db_engine.engine
 
 
+def _in_scope(genomes: Iterable[str]):
+    """SQL condition: files of these genomes, unless the genome label is wrong."""
+    from bbconf.db_utils import Bed
+    from sqlalchemy import and_, or_
+
+    return and_(
+        Bed.genome_alias.in_(list(genomes)),
+        or_(
+            Bed.genome_digest.is_(None),
+            Bed.genome_digest.not_in(list(WRONGLY_HG38_DIGESTS)),
+        ),
+    )
+
+
 def list_files(
     engine,
     output: Path,
@@ -260,7 +284,7 @@ def list_files(
     from bbconf.db_utils import Bed, BedStats
     from sqlalchemy import func, select
 
-    in_scope = Bed.genome_alias.in_(genomes)
+    in_scope = _in_scope(genomes)
     query = (
         select(Bed.id, Bed.genome_alias)
         .join(BedStats, BedStats.id == Bed.id)
@@ -302,6 +326,12 @@ def list_files(
                 BedStats.intergenic_frequency.is_(None),
             )
         )
+        wrong_label = conn.scalar(
+            select(func.count())
+            .select_from(Bed)
+            .where(Bed.genome_digest.in_(list(WRONGLY_HG38_DIGESTS)))
+        )
+    print(f"Not listed: {wrong_label:,} files with a wrong genome label")
     print(f"Not listed: {no_row:,} files with no bed_stats row")
     print(f"Not listed: {partial:,} files with GC content but no partitions")
     return counts
@@ -315,7 +345,7 @@ def missing_ids(engine, genomes: Iterable[str] = DEFAULT_GENOMES.split(",")) -> 
     query = (
         select(Bed.id)
         .join(BedStats, BedStats.id == Bed.id)
-        .where(Bed.genome_alias.in_(list(genomes)), BedStats.gc_content.is_(None))
+        .where(_in_scope(genomes), BedStats.gc_content.is_(None))
     )
     with engine.connect() as conn:
         return set(conn.scalars(query))
