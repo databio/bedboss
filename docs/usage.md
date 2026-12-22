@@ -899,6 +899,159 @@ Here you can see the command-line usage instructions for the main bedboss comman
 
 ```
 
+## `bedboss fill-stats prep --help`
+```console
+
+ Usage: bedboss fill-stats prep [OPTIONS]                                       
+                                                                                
+ Build the reference files for one genome.                                      
+                                                                                
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ *  --genome            <str>   Genome name as in BEDbase, e.g. hg38          │
+│                                [required]                                    │
+│ *  --fasta             <path>  Genome FASTA, plain or gzipped; not           │
+│                                hard-masked                                   │
+│                                [required]                                    │
+│ *  --gtf               <path>  Gene annotation GTF, plain or gzipped         │
+│                                [required]                                    │
+│ *  --references        <path>  Reference folder; files go in a subfolder     │
+│                                named after the genome                        │
+│                                [required]                                    │
+│    --help              <bool>  Show this message and exit.                   │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+```
+
+## `bedboss fill-stats list --help`
+```console
+
+ Usage: bedboss fill-stats list [OPTIONS]                                       
+                                                                                
+ List BED files that have no full statistics, newest first. Only reads the      
+ database.                                                                      
+                                                                                
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ *  --bedbase-config                       <path>            Path to the      │
+│                                                             bedbase config   │
+│                                                             file             │
+│                                                             [required]       │
+│ *  --output                               <path>            File to write:   │
+│                                                             id<TAB>genome    │
+│                                                             [required]       │
+│    --genomes                              <str>             Genomes,         │
+│                                                             separated by     │
+│                                                             commas           │
+│                                                             [default:        │
+│                                                             hg38,hg19,mm10]  │
+│    --include-compl…    --no-include-c…    <bool>            Also list files  │
+│                                                             that already     │
+│                                                             have the         │
+│                                                             statistics       │
+│                                                             [default:        │
+│                                                             no-include-comp… │
+│    --failures                             <path>            Failures file;   │
+│                                                             skip ids that    │
+│                                                             failed on 3      │
+│                                                             dates            │
+│    --limit                                <int range>       List at most     │
+│                                           [x>=1]            this many        │
+│    --help                                 <bool>            Show this        │
+│                                                             message and      │
+│                                                             exit.            │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+```
+
+## `bedboss fill-stats run --help`
+```console
+
+ Usage: bedboss fill-stats run [OPTIONS]                                        
+                                                                                
+ Calculate the statistics of the listed files. Does not use the database. Run   
+ it again with the same --out to continue where it stopped.                     
+                                                                                
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ *  --ids               <path>              File from `list`: id<TAB>genome   │
+│                                            [required]                        │
+│ *  --references        <path>              Folder made by `prep` [required]  │
+│    --bed-cache         <path>              Folder with                       │
+│                                            <id[0]>/<id[1]>/<id>.bed.gz. It   │
+│                                            is only read; missing files are   │
+│                                            downloaded to --out and deleted   │
+│                                            after use                         │
+│ *  --out               <path>              Folder for the results and        │
+│                                            failures files                    │
+│                                            [required]                        │
+│    --workers           <int range> [x>=1]  Number of worker processes        │
+│                                            [default: 1]                      │
+│    --help              <bool>              Show this message and exit.       │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+```
+
+## `bedboss fill-stats save --help`
+```console
+
+ Usage: bedboss fill-stats save [OPTIONS]                                       
+                                                                                
+ Write the results of `run` to the database. Files that already have statistics 
+ are left alone. Saving twice changes nothing.                                  
+                                                                                
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ *  --bedbase-config                    <path>  Path to the bedbase config    │
+│                                                file                          │
+│                                                [required]                    │
+│ *  --results                           <path>  The --out folder of `run`     │
+│                                                [required]                    │
+│    --dry-run           --no-dry-run    <bool>  Only show what would be saved │
+│                                                [default: no-dry-run]         │
+│    --replace           --no-replace    <bool>  Also overwrite statistics     │
+│                                                that are already stored       │
+│                                                [default: no-replace]         │
+│    --help                              <bool>  Show this message and exit.   │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+```
+
+## `bedboss fill-stats nightly --help`
+```console
+
+ Usage: bedboss fill-stats nightly [OPTIONS]                                    
+                                                                                
+ List, run and save the newest files without statistics.                        
+                                                                                
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ *  --bedbase-config                 <path>              Path to the bedbase  │
+│                                                         config file          │
+│                                                         [required]           │
+│ *  --references                     <path>              Folder made by       │
+│                                                         `prep`               │
+│                                                         [required]           │
+│    --bed-cache                      <path>              Folder with          │
+│                                                         <id[0]>/<id[1]>/<id… │
+│                                                         only read            │
+│ *  --state                          <path>              Folder for the       │
+│                                                         history and failures │
+│                                                         [required]           │
+│    --genomes                        <str>               Genomes, separated   │
+│                                                         by commas            │
+│                                                         [default:            │
+│                                                         hg38,hg19,mm10]      │
+│    --limit                          <int range> [x>=1]  Try at most this     │
+│                                                         many files           │
+│                                                         [default: 10000]     │
+│    --workers                        <int range> [x>=1]  Number of worker     │
+│                                                         processes            │
+│                                                         [default: 1]         │
+│    --save              --no-save    <bool>              Write the results to │
+│                                                         the database         │
+│                                                         [default: save]      │
+│    --help                           <bool>              Show this message    │
+│                                                         and exit.            │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+```
+
 ## `bedboss update-genomes --help`
 ```console
                                                                                 
