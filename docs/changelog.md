@@ -3,6 +3,17 @@
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format.
 
 
+# [0.15.0] - Unreleased
+## Added:
+- `bedboss snapshot new` writes three more Parquet files: `stats`, `genomes` and `embeddings`.
+  - `stats` has every scalar column of `bed_stats`, plus `tier1_genomes`, `tier2_genomes` and `tier3_genomes`: the reference genomes each file fits, best first.
+  - `genomes` maps the genome names in those lists to digests.
+  - `embeddings` has the region2vec vectors. The file records its `model` and `dimension`, and the manifest also counts the files that have no embedding.
+- `bedboss snapshot new` logs each table's size, query plan, and count and scan times.
+
+## Changed:
+- `bedboss snapshot new` now needs a reachable Qdrant server (`qdrant:` in the bedbase config). If Qdrant fails, or more than `--fail-threshold` of the indexed files have no vector, nothing is published.
+
 # [0.14.0] - 2026-11-12
 ## Changed:
 - Reference genomes are now sourced from a single canonical registry (`hg38`, `hg19`, `mm10`, one seqcol digest each). bigBed generation reuses the chrom sizes already loaded by the reference-genome validator (passed directly to `RegionSet.to_bigbed` as a dict — no temporary chrom.sizes file) instead of looking them up through `refgenconf`.
