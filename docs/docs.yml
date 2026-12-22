@@ -20,7 +20,6 @@ nav:
     - Reindex vector store: how-to/how-to-reindex-db.md
     - Generate UMAP: how-to/how-to-create-umap.md
     - Create BEDbase database: how-to/how-to-create-database.md
-    - Run BEDboss in Docker: how-to/how-to-run-in-docker.md
     - Create config file: /bedbase/how-to-configure/
     - Install dependencies: how-to/how-to-install-requirements.md
   - Reference:

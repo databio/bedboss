@@ -23,6 +23,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `scripts/eval/evaluation.py`: the semantic option calls `hybrid_search`; it called `semantic_search`, which bbconf renamed.
 - `scripts/qdrant/upload_bivec/text_bivec.py` uploads through `qdrant_client`; the attribute it used no longer exists.
 
+## Removed:
+- The `Dockerfile` and the "Run BEDboss in Docker" guide. They served the weekly AWS Fargate job, which was turned off.
+
 # [0.14.0] - 2026-11-12
 ## Changed:
 - Reference genomes are now sourced from a single canonical registry (`hg38`, `hg19`, `mm10`, one seqcol digest each). bigBed generation reuses the chrom sizes already loaded by the reference-genome validator (passed directly to `RegionSet.to_bigbed` as a dict — no temporary chrom.sizes file) instead of looking them up through `refgenconf`.
