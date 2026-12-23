@@ -14,7 +14,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   - Chromosome names are matched by sequence, so a file that says `1` or `NC_000001.11` works the same as one that says `chr1`.
   - Promoter sizes are those of the old R statistics: 100 bp (core) and 2,000 bp (proximal).
   - `save` also writes the region count and mean width, because uploads could store a wrong width, or neither.
-  - `save` writes a histogram of the GC content (50 bins from 0 to 1) to `distributions["gc_histogram"]` in `bed_stats`. The website draws its GC plot from it.
+  - `save` also writes the numbers behind the plots of a file (a few KB) to `distributions` in `bed_stats`, so the website can draw them without the BED file: region widths, distances between neighbors, positions on the chromosomes, and for human and mouse files the distance to the nearest gene start, observed and expected genomic partitions, and GC content. The format is that of the compressed distributions in #153.
+  - Files without a reference genome in BEDbase get the plot numbers that do not need one.
   - Files whose listed species does not fit their genome name are left out: BEDbase has human and mouse references only, so statistics against the stored name would be meaningless. `blank` clears such statistics that were already saved, and `restore` puts them back.
 
 ## Changed:

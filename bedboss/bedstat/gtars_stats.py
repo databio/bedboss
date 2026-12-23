@@ -17,6 +17,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 from collections import Counter
@@ -27,12 +28,20 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import NamedTuple
 
+import numpy as np
 from gtars.genomic_distributions import (
     calc_gc_content,
     calc_partitions,
     median_abs_distance,
 )
-from gtars.models import BinaryGenomeAssembly, GenomicDistAnnotation, RegionSet
+from gtars.models import (
+    BinaryGenomeAssembly,
+    GenomicDistAnnotation,
+    RegionSet,
+    TssIndex,
+)
+
+from bedboss.bedstat.plot_numbers import plot_numbers
 
 # Upstream of the TSS. The same sizes as the old R statistics
 # (GenomicDistributions::genomePartitionList).
@@ -50,6 +59,8 @@ REFERENCE_FILES = (FASTA_NAME, GTF_NAME, NAMES_NAME, MANIFEST_NAME)
 MIN_SHARE_ON_REFERENCE = 0.5
 
 GC_HISTOGRAM_BINS = 50
+
+PROTEIN_CODING = re.compile(r'gene_(bio)?type "protein_coding"').search
 
 # From this length on, sequences of equal length count as the same chromosome
 MIN_LENGTH_TO_MATCH = 10_000_000
@@ -89,9 +100,10 @@ class References:
 
     genome: str
     names: dict[str, str]  # any known name of a sequence -> our name
+    chrom_sizes: dict[str, int]  # main chromosomes only
     fasta: object
     partitions: object
-    tss: object
+    tss: dict[str, object]  # one index of gene starts per strand
 
 
 def load_references(references: str | Path, genome: str) -> References:
@@ -126,28 +138,43 @@ def _open_references(folder: Path, genome: str) -> References:
     return References(
         genome=genome,
         names=names,
+        # chr1_KI270706v1_random and the like are not main chromosomes
+        chrom_sizes={
+            name: length
+            for name, length in read_fab_lengths(folder / FASTA_NAME).items()
+            if "_" not in name
+        },
         fasta=BinaryGenomeAssembly(str(folder / FASTA_NAME)),
         partitions=partitions,
-        tss=annotation.tss_index(),
+        tss=_index_gene_starts(folder / GTF_NAME),
     )
 
 
-def calculate_stats(bed_path: str | Path, refs: References) -> dict:
+def calculate_stats(bed_path: str | Path, refs: References | None) -> dict:
     """
-    Calculate the statistics of one BED file. Values are not rounded.
+    Calculate the statistics of one BED file. Statistics are not rounded.
 
     Args:
         bed_path: BED file, plain or gzipped.
-        refs: Open reference files of the file's genome.
+        refs: Open reference files of the file's genome. None if its genome is
+            unknown or has no reference.
 
     Returns:
-        Region count, mean width, the number of regions on a sequence of the
-        reference genome, a GC histogram, and every column in STAT_COLUMNS.
+        Region count, mean width, and ``plots``: the numbers for the plots. With
+        a reference also the number of regions on one of its sequences, and every
+        column in STAT_COLUMNS.
     """
-    regions = _with_our_names(RegionSet(str(bed_path)), refs.names)
+    regions = RegionSet(str(bed_path))
     total = len(regions)
     if total == 0:
         raise ValueError("the file has no regions")
+    if refs is None:
+        return {
+            "number_of_regions": total,
+            "mean_region_width": sum(regions.widths()) / total,
+            "plots": plot_numbers(regions),
+        }
+    regions = _with_our_names(regions, refs.names)
 
     gc = calc_gc_content(regions, refs.fasta, ignore_unk_chroms=True)
     if len(gc) < MIN_SHARE_ON_REFERENCE * total:
@@ -155,7 +182,7 @@ def calculate_stats(bed_path: str | Path, refs: References) -> dict:
             f"only {len(gc)} of {total} regions are on a known {refs.genome} sequence"
         )
 
-    distances = [d for d in refs.tss.feature_distances(regions) if d is not None]
+    distances = tss_distances(regions, refs.tss)
     stats = {
         "number_of_regions": total,
         # RegionSet.mean_region_width() overflows above 4.3 billion bases
@@ -163,7 +190,8 @@ def calculate_stats(bed_path: str | Path, refs: References) -> dict:
         "regions_on_reference": len(gc),
         "gc_content": sum(gc) / len(gc),
         "median_tss_dist": median_abs_distance(distances) if distances else None,
-        "gc_histogram": gc_histogram(gc),
+        "plots": {"gc_histogram": gc_histogram(gc)}
+        | plot_numbers(regions, refs.chrom_sizes, refs.partitions, distances),
     }
 
     partitions = calc_partitions(regions, refs.partitions)
@@ -174,6 +202,27 @@ def calculate_stats(bed_path: str | Path, refs: References) -> dict:
     return stats
 
 
+def tss_distances(regions: RegionSet, tss: dict[str, object]) -> list[float]:
+    """
+    Distance of each region's middle to the nearest gene start.
+
+    Negative is upstream: before the start, in the direction the gene is read.
+    gtars does not know that direction, and its sign is that of start - region.
+    Regions on a sequence without genes are left out.
+    """
+    sides = [
+        np.asarray(index.feature_distances(regions), dtype=np.float64)
+        * (-1 if strand == "+" else 1)
+        for strand, index in tss.items()
+    ]
+    # None became NaN
+    distances = sides[0]
+    for other in sides[1:]:
+        closer = np.isnan(distances) | (np.abs(other) < np.abs(distances))
+        distances = np.where(closer, other, distances)
+    return distances[~np.isnan(distances)].tolist()
+
+
 def gc_histogram(gc: list[float]) -> list[int]:
     """Number of regions per GC slot of 0.02. The last slot includes 1.0."""
     counts = [0] * GC_HISTOGRAM_BINS
@@ -182,6 +231,33 @@ def gc_histogram(gc: list[float]) -> list[int]:
         slot = int(value * GC_HISTOGRAM_BINS + 1e-9)
         counts[min(slot, GC_HISTOGRAM_BINS - 1)] += 1
     return counts
+
+
+def _index_gene_starts(gtf: Path) -> dict[str, object]:
+    """
+    Index the starts of the protein-coding genes, apart for each strand.
+
+    Overlapping genes on one strand are merged first, as gtars does for its own
+    index, so the distances are the same as those of ``annotation.tss_index()``.
+    """
+    genes: dict[str, list[tuple[str, int, int]]] = {}
+    with _open_maybe_gzip(gtf) as f:
+        for line in f:
+            fields = line.decode().split("\t")
+            if len(fields) == 9 and fields[2] == "gene" and PROTEIN_CODING(fields[8]):
+                place = (fields[0], int(fields[3]) - 1, int(fields[4]))
+                genes.setdefault(fields[6], []).append(place)
+    indexes = {}
+    for strand, places in genes.items():
+        merged = list(RegionSet.from_vectors(*map(list, zip(*places))).reduce())
+        # The first base that is read, counted from 0
+        starts = [gene.end - 1 if strand == "-" else gene.start for gene in merged]
+        indexes[strand] = TssIndex.from_regionset(
+            RegionSet.from_vectors(
+                [gene.chr for gene in merged], starts, [start + 1 for start in starts]
+            )
+        )
+    return indexes
 
 
 def _with_our_names(regions: RegionSet, names: dict[str, str]) -> RegionSet:
@@ -350,6 +426,20 @@ def write_fab(fasta: str | Path, output: Path) -> dict[str, Sequence]:
         )
         for name, length in lengths.items()
     }
+
+
+def read_fab_lengths(fab: str | Path) -> dict[str, int]:
+    """The length of every sequence in a file that ``write_fab`` made."""
+    lengths = {}
+    with open(fab, "rb") as src:
+        magic, _, count = struct.unpack("<4sBI", src.read(9))
+        if magic != b"GFAB":
+            raise ValueError(f"{fab} is not a .fab file")
+        for _ in range(count):
+            (size,) = struct.unpack("<H", src.read(2))
+            name = src.read(size).decode()
+            _, lengths[name] = struct.unpack("<QQ", src.read(16))
+    return lengths
 
 
 def _write_gtf(gtf: str | Path, output: Path, names: dict[str, str]) -> tuple[int, int]:

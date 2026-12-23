@@ -940,9 +940,11 @@ Here you can see the command-line usage instructions for the main bedboss comman
 │                                                             [required]       │
 │    --genomes                              <str>             Genomes,         │
 │                                                             separated by     │
-│                                                             commas           │
+│                                                             commas; - for    │
+│                                                             files without a  │
+│                                                             reference        │
 │                                                             [default:        │
-│                                                             hg38,hg19,mm10]  │
+│                                                             hg38,hg19,mm10,… │
 │    --include-compl…    --no-include-c…    <bool>            Also list files  │
 │                                                             that already     │
 │                                                             have the         │
@@ -1030,8 +1032,10 @@ Here you can see the command-line usage instructions for the main bedboss comman
 │                                                for `restore`. Must not       │
 │                                                exist.                        │
 │                                                [required]                    │
-│    --genomes                           <str>   Genomes, separated by commas  │
-│                                                [default: hg38,hg19,mm10]     │
+│    --genomes                           <str>   Genomes, separated by commas; │
+│                                                - for files without a         │
+│                                                reference                     │
+│                                                [default: hg38,hg19,mm10,-]   │
 │    --dry-run           --no-dry-run    <bool>  Write the backup and count,   │
 │                                                but change nothing            │
 │                                                [default: no-dry-run]         │
@@ -1084,9 +1088,11 @@ Here you can see the command-line usage instructions for the main bedboss comman
 │                                                         history and failures │
 │                                                         [required]           │
 │    --genomes                        <str>               Genomes, separated   │
-│                                                         by commas            │
+│                                                         by commas; - for     │
+│                                                         files without a      │
+│                                                         reference            │
 │                                                         [default:            │
-│                                                         hg38,hg19,mm10]      │
+│                                                         hg38,hg19,mm10,-]    │
 │    --limit                          <int range> [x>=1]  Try at most this     │
 │                                                         many files           │
 │                                                         [default: 10000]     │

@@ -39,7 +39,14 @@ from bedboss.const import PKG_NAME
 
 _LOGGER = logging.getLogger(PKG_NAME)
 
-DEFAULT_GENOMES = "hg38,hg19,mm10"
+REFERENCE_GENOMES = ("hg38", "hg19", "mm10")
+# In place of a genome name: a file that fits no reference. It gets only the
+# numbers for the plots that need no reference.
+NO_REFERENCE = "-"
+DEFAULT_GENOMES = ",".join((*REFERENCE_GENOMES, NO_REFERENCE))
+GENOMES_HELP = (
+    f"Genomes, separated by commas; {NO_REFERENCE} for files without a reference"
+)
 
 # A file that fails on this many different dates is known bad and is not tried
 # again. Dates, not tries, so that one night of network trouble hides nothing.
@@ -91,7 +98,8 @@ READ_ONLY = "-c default_transaction_read_only=on"
 fill_stats_app = typer.Typer(
     pretty_exceptions_short=False,
     pretty_exceptions_show_locals=False,
-    help="Fill in missing statistics (GC content, TSS distance, partitions) with gtars.",
+    help="Fill in missing statistics (GC content, TSS distance, partitions) and the "
+    "numbers for the plots, with gtars.",
 )
 
 
@@ -126,7 +134,7 @@ def list_command(
         ..., exists=True, help="Path to the bedbase config file"
     ),
     output: Path = typer.Option(..., help="File to write: id<TAB>genome"),
-    genomes: str = typer.Option(DEFAULT_GENOMES, help="Genomes, separated by commas"),
+    genomes: str = typer.Option(DEFAULT_GENOMES, help=GENOMES_HELP),
     include_complete: bool = typer.Option(
         False, help="Also list files that already have the statistics"
     ),
@@ -138,9 +146,15 @@ def list_command(
     limit: Optional[int] = typer.Option(None, min=1, help="List at most this many"),
 ):
     engine = open_engine(bedbase_config)
-    skip = known_bad_ids([failures]) if failures else set()
+    files = [failures] if failures else []
     counts = list_files(
-        engine, output, genomes.split(","), include_complete, skip, limit
+        engine,
+        output,
+        genomes.split(","),
+        include_complete,
+        known_bad_ids(files),
+        limit,
+        known_bad_ids(files, NO_REFERENCE),
     )
     for genome, count in counts.items():
         print(f"{genome}: {count:,}")
@@ -207,7 +221,7 @@ def blank_command(
     backup: Path = typer.Option(
         ..., help="CSV file for the old values, for `restore`. Must not exist."
     ),
-    genomes: str = typer.Option(DEFAULT_GENOMES, help="Genomes, separated by commas"),
+    genomes: str = typer.Option(DEFAULT_GENOMES, help=GENOMES_HELP),
     dry_run: bool = typer.Option(
         False, help="Write the backup and count, but change nothing"
     ),
@@ -255,7 +269,7 @@ def nightly_command(
         None, exists=True, help="Folder with <id[0]>/<id[1]>/<id>.bed.gz; only read"
     ),
     state: Path = typer.Option(..., help="Folder for the history and failures"),
-    genomes: str = typer.Option(DEFAULT_GENOMES, help="Genomes, separated by commas"),
+    genomes: str = typer.Option(DEFAULT_GENOMES, help=GENOMES_HELP),
     limit: int = typer.Option(10_000, min=1, help="Try at most this many files"),
     workers: int = typer.Option(1, min=1, help="Number of worker processes"),
     save_results: bool = typer.Option(
@@ -357,6 +371,20 @@ def _in_scope(genomes: Iterable[str]):
     )
 
 
+def _no_plot_numbers():
+    """SQL condition: no numbers for the plots are stored."""
+    from bbconf.db_utils import BedStats
+    from sqlalchemy import String, and_, cast, or_
+
+    numbers = BedStats.distributions
+    return or_(
+        numbers.is_(None),
+        # An upload can store a JSON null. Look only where one can be, because
+        # Postgres has to unpack the whole value to see it.
+        and_(BedStats.gc_content.is_(None), cast(numbers, String) == "null"),
+    )
+
+
 def list_files(
     engine,
     output: Path,
@@ -364,27 +392,33 @@ def list_files(
     include_complete: bool = False,
     skip: set[str] = frozenset(),
     limit: int | None = None,
+    skip_always: set[str] = frozenset(),
 ) -> Counter:
     """
-    Write the ids of files without full statistics, newest first.
+    Write the ids of files without full statistics or plot numbers, newest first.
 
-    A file lacks them if its GC content is null, because ``run`` always fills
-    that column. A null TSS distance can be a true answer. ``Bed.processed`` is
-    not used: it is wrong for thousands of files.
+    A file lacks the statistics if its GC content is null, because ``run`` always
+    fills that column. A null TSS distance can be a true answer. ``Bed.processed``
+    is not used: it is wrong for thousands of files.
+
+    Files that fit no reference genome come last, with NO_REFERENCE as their
+    genome, if ``genomes`` has it.
 
     Args:
         engine: SQLAlchemy engine.
         output: File to write: id<TAB>genome.
         genomes: Values of Bed.genome_alias to include.
         include_complete: Also list files that have the statistics.
-        skip: Ids to leave out.
+        skip: Ids that failed against their reference genome. They are listed
+            with NO_REFERENCE.
         limit: List at most this many files.
+        skip_always: Ids to leave out.
 
     Returns:
         Number of files listed, by genome.
     """
     from bbconf.db_utils import Bed, BedStats
-    from sqlalchemy import func, or_, select
+    from sqlalchemy import false, func, or_, select
 
     in_scope = _in_scope(genomes)
     query = (
@@ -393,11 +427,25 @@ def list_files(
         .where(in_scope)
         .order_by(Bed.submission_date.desc(), Bed.id)
     )
+    # Coalesce, because a comparison with a missing genome name is not false but null
+    no_reference = (
+        select(Bed.id)
+        .join(BedStats, BedStats.id == Bed.id)
+        .where(
+            or_(
+                ~func.coalesce(_in_scope(REFERENCE_GENOMES), false()),
+                Bed.id.in_(skip),
+            )
+        )
+        .order_by(Bed.submission_date.desc(), Bed.id)
+    )
     if not include_complete:
-        query = query.where(BedStats.gc_content.is_(None))
+        query = query.where(or_(BedStats.gc_content.is_(None), _no_plot_numbers()))
+        no_reference = no_reference.where(_no_plot_numbers())
     if limit:
         # Enough rows even if every skipped id is among the newest
         query = query.limit(limit + len(skip))
+        no_reference = no_reference.limit(limit + len(skip_always))
 
     counts = Counter()
     with engine.connect() as conn, open(output, "w", encoding="utf-8") as f:
@@ -412,6 +460,13 @@ def list_files(
             if limit and counts.total() >= limit:
                 break
         rows.close()
+        if NO_REFERENCE in genomes:
+            for bed_id in conn.scalars(no_reference).all():
+                if limit and counts.total() >= limit:
+                    break
+                if bed_id not in skip_always:
+                    f.write(f"{bed_id}\t{NO_REFERENCE}\n")
+                    counts[NO_REFERENCE] += 1
 
         # Neither group is listed, so at least say how many there are
         no_row = conn.scalar(
@@ -448,8 +503,10 @@ def list_files(
                 _species_mismatch(),
             )
         )
-    print(f"Not listed: {wrong_label:,} files with a wrong genome label")
-    print(f"Not listed: {wrong_species:,} files whose species does not fit the genome")
+    print(f"No reference: {wrong_label:,} files with a wrong genome label")
+    print(
+        f"No reference: {wrong_species:,} files whose species does not fit the genome"
+    )
     print(f"Not listed: {no_row:,} files with no bed_stats row")
     print(f"Not listed: {partial:,} files with GC content but no partitions")
     return counts
@@ -476,14 +533,14 @@ def save(
     Write the results of ``run`` to the bed_stats table.
 
     Only SAVED_COLUMNS are written, always all of them together, so that no row
-    mixes numbers from two methods, and the GC histogram. The histogram goes to
-    ``distributions["gc_histogram"]``; other keys in that column are kept. The
-    ids that were changed are written to ``saved-<time>.txt`` in the results
-    folder, for an undo.
+    mixes numbers from two methods, and the numbers for the plots. Those go to
+    ``distributions``; other keys in that column are kept. The ids that were
+    changed are written to ``saved-<time>.txt`` in the results folder, for an undo.
 
-    A row that already has exactly these numbers but no histogram gets only the
-    histogram, also without ``replace``. Files whose species does not fit the
-    genome are never written, so that ``blank`` lasts.
+    A row that already has exactly these numbers, but not these plot numbers, gets
+    only the plot numbers, also without ``replace``. So does a file without a
+    reference. Files whose species does not fit the genome never get numbers that
+    were calculated with a reference, so that ``blank`` lasts.
 
     Args:
         engine: SQLAlchemy engine.
@@ -505,7 +562,7 @@ def save(
         .where(table.c.id == bindparam("bed_id"))
         .values({c: bindparam(f"new_{c}") for c in (*SAVED_COLUMNS, "distributions")})
     )
-    histogram_stmt = (
+    plots_stmt = (
         update(table)
         .where(table.c.id == bindparam("bed_id"))
         .values(distributions=bindparam("new_distributions"))
@@ -525,19 +582,19 @@ def save(
             stored = {row.id: row._mapping for row in conn.execute(query)}
             query = select(Bed.id).where(Bed.id.in_(ids), _species_mismatch())
             wrong_species = set(conn.scalars(query))
-        to_write, only_histogram, mismatches = [], [], []
+        to_write, only_plots, mismatches = [], [], []
         for bed_id in ids:
             row = calculated[bed_id]
             group = _save_group(row, stored.get(bed_id), SAVED_COLUMNS)
-            if bed_id in wrong_species:
+            if bed_id in wrong_species and row["genome"] != NO_REFERENCE:
                 group = "species does not fit"
             counts[group] += 1
             if group == "count differs":
                 mismatches.append(row)
             elif group == "fill" or (group == "has statistics" and replace):
                 to_write.append(row)
-            elif group == "add histogram":
-                only_histogram.append(row)
+            elif group == "add plot numbers":
+                only_plots.append(row)
             if bed_id in stored and not math.isclose(
                 row["mean_region_width"],
                 stored[bed_id]["mean_region_width"] or 0,
@@ -546,25 +603,25 @@ def save(
             ):
                 counts["(mean width differs)"] += 1
         if dry_run:
-            examples += (to_write + only_histogram)[: 5 - len(examples)]
+            examples += to_write[: 5 - len(examples)]
             continue
 
         with open(results / f"failures-save-{now}.jsonl", "a", encoding="utf-8") as f:
             for row in mismatches:
                 error = "number of regions differs from the stored one"
                 f.write(json.dumps(_failure(row["id"], row["genome"], error)) + "\n")
-        if not to_write and not only_histogram:
+        if not to_write and not only_plots:
             continue
         with writer.begin() as conn:
             for statement, rows, columns, name in (
                 (stmt, to_write, SAVED_COLUMNS, "saved"),
-                (histogram_stmt, only_histogram, (), "saved-histogram"),
+                (plots_stmt, only_plots, (), "saved-plots"),
             ):
                 if not rows:
                     continue
                 values = [
                     _database_values(row, columns)
-                    | {"new_distributions": _with_histogram(row, stored.get(row["id"]))}
+                    | {"new_distributions": _with_plots(row, stored.get(row["id"]))}
                     for row in rows
                 ]
                 changed = conn.execute(statement, values).rowcount
@@ -574,17 +631,16 @@ def save(
                 with open(results / f"{name}-{now}.txt", "a", encoding="utf-8") as f:
                     f.writelines(f"{row['id']}\n" for row in rows)
         counts["(written)"] += len(to_write)
-        counts["(histogram written)"] += len(only_histogram)
+        counts["(plot numbers written)"] += len(only_plots)
         time.sleep(SAVE_PAUSE)
     for row in examples:
         print(json.dumps(_database_values(row, SAVED_COLUMNS)))
     return counts
 
 
-def _with_histogram(row: dict, stored: dict | None) -> dict:
-    """The stored distributions, with the GC histogram of this result."""
-    distributions = (stored and stored["distributions"]) or {}
-    return distributions | {"gc_histogram": row["gc_histogram"]}
+def _with_plots(row: dict, stored: dict | None) -> dict:
+    """The stored distributions, with the plot numbers of this result."""
+    return ((stored and stored["distributions"]) or {}) | row["plots"]
 
 
 def _save_group(row: dict, stored: dict | None, columns: Iterable[str]) -> str:
@@ -592,15 +648,16 @@ def _save_group(row: dict, stored: dict | None, columns: Iterable[str]) -> str:
         return "no row"
     if stored["number_of_regions"] not in (None, row["number_of_regions"]):
         return "count differs"
+    has_plots = _with_plots(row, stored) == stored["distributions"]
+    if row["genome"] == NO_REFERENCE:
+        if stored["gc_content"] is not None:
+            return "has better plot numbers"
+        return "same" if has_plots else "add plot numbers"
     if stored["gc_content"] is None:
         return "fill"
     new = _database_values(row, columns)
     if all(stored[c] == new[f"new_{c}"] for c in columns):
-        if row.get("gc_histogram") != (stored["distributions"] or {}).get(
-            "gc_histogram"
-        ):
-            return "add histogram"
-        return "same"
+        return "same" if has_plots else "add plot numbers"
     return "has statistics"
 
 
@@ -650,7 +707,9 @@ def blank(
 
     The region count and the mean width are kept: they come from the BED file
     itself and are right whatever the genome is. The old values are written to
-    ``backup`` as CSV before anything changes; ``restore`` puts them back.
+    ``backup`` as CSV before anything changes; ``restore`` puts them back. The
+    plot numbers are cleared too. They are not in the backup: the next ``nightly``
+    calculates them again.
 
     Args:
         engine: SQLAlchemy engine.
@@ -662,7 +721,7 @@ def blank(
         Number of files found and blanked.
     """
     from bbconf.db_utils import BedStats
-    from sqlalchemy import update
+    from sqlalchemy import null, update
 
     from bedboss.bedstat.gtars_stats import STAT_COLUMNS
 
@@ -687,7 +746,7 @@ def blank(
             changed = conn.execute(
                 update(table)
                 .where(table.c.id.in_(batch))
-                .values(dict.fromkeys(STAT_COLUMNS, None))
+                .values(dict.fromkeys(STAT_COLUMNS) | {"distributions": null()})
             ).rowcount
             if changed != len(batch):  # the exception rolls the batch back
                 raise RuntimeError(f"{changed} rows changed, expected {len(batch)}")
@@ -810,15 +869,22 @@ def nightly(
     try:
         engine = connect()
         failed_before = {row["id"] for row in read_jsonl([failures])}
-        skip = known_bad_ids([failures])
-        listed = list_files(engine, night / "ids.tsv", genomes, skip=skip, limit=limit)
+        listed = list_files(
+            engine,
+            night / "ids.tsv",
+            genomes,
+            skip=known_bad_ids([failures]),
+            limit=limit,
+            skip_always=known_bad_ids([failures], NO_REFERENCE),
+        )
         record["tried"] = listed.total()
 
         summary = run(night / "ids.tsv", references, bed_cache, night, workers)
         record["computed"] = summary["calculated"]
         try:
             if save_results:
-                record["written"] = save(engine, night)["(written)"]
+                saved = save(engine, night)
+                record["written"] = saved["(written)"] + saved["(plot numbers written)"]
         finally:
             tonight = list(read_jsonl(night.glob("failures-*.jsonl")))
             with open(failures, "a", encoding="utf-8") as f:
@@ -882,7 +948,7 @@ def run(
     _LOGGER.info(f"{len(listed):,} files listed, {len(todo):,} to calculate")
 
     # A bad reference folder stops the run here, not once per file
-    for genome in sorted({genome for _, genome in todo}):
+    for genome in sorted({genome for _, genome in todo} - {NO_REFERENCE}):
         load_references(references, genome)
 
     tag = _run_tag()
@@ -973,9 +1039,11 @@ def _calculate_one(bed_id: str, genome: str) -> dict:
     from bedboss.bedstat.gtars_stats import calculate_stats, load_references
 
     try:
-        if genome not in _worker["open"]:
-            _worker["open"][genome] = load_references(_worker["references"], genome)
-        refs = _worker["open"][genome]
+        refs = None
+        if genome != NO_REFERENCE:
+            if genome not in _worker["open"]:
+                _worker["open"][genome] = load_references(_worker["references"], genome)
+            refs = _worker["open"][genome]
         started = time.monotonic()
 
         stats = None
@@ -1097,11 +1165,19 @@ def read_jsonl(paths: Iterable[Path]) -> Iterator[dict]:
                 yield json.loads(line)
 
 
-def known_bad_ids(failure_files: Iterable[Path]) -> set[str]:
-    """Ids that failed on KNOWN_BAD_DATES or more different dates."""
+def known_bad_ids(failure_files: Iterable[Path], genome: str | None = None) -> set[str]:
+    """
+    Ids that failed on KNOWN_BAD_DATES or more different dates.
+
+    Args:
+        failure_files: Files with one failure per line.
+        genome: NO_REFERENCE for the files that fail even without a reference.
+            By default, those that fail against their reference genome.
+    """
     dates: dict[str, set[str]] = {}
     for row in read_jsonl(failure_files):
-        dates.setdefault(row["id"], set()).add(row["date"])
+        if (row.get("genome") == NO_REFERENCE) == (genome == NO_REFERENCE):
+            dates.setdefault(row["id"], set()).add(row["date"])
     return {bed_id for bed_id, days in dates.items() if len(days) >= KNOWN_BAD_DATES}
 
 

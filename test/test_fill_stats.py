@@ -4,8 +4,9 @@ import gzip
 import json
 
 import pytest
+from sqlalchemy import JSON
 
-from bedboss.bedstat import gtars_stats
+from bedboss.bedstat import gtars_stats, plot_numbers
 from bedboss.scripts import fill_stats
 
 # One gene on the + strand of chr1, 5000-7999 (1-based GTF: 5001-8000), with
@@ -112,11 +113,7 @@ def test_numbers_and_chromosome_names(references, tmp_path):
     assert row["mean_region_width"] == pytest.approx((20 + 20 + 4 * 100) / 6)
     # GC of the regions: 0, 0, 0, 0.5, 0, 1
     assert row["gc_content"] == pytest.approx(1.5 / 6)
-    assert {i: n for i, n in enumerate(row["gc_histogram"]) if n} == {
-        0: 4,
-        25: 1,
-        49: 1,
-    }
+    assert _filled(row["plots"]["gc_histogram"]) == {0: 4, 25: 1, 49: 1}
     counts = {
         "promotercore": 1,
         "promoterprox": 1,
@@ -134,11 +131,98 @@ def test_numbers_and_chromosome_names(references, tmp_path):
 
     # The same file with other names for the same sequences
     other = _results(out)["aa04"]
-    for column in ("gc_histogram", "number_of_regions", *gtars_stats.STAT_COLUMNS):
+    for column in ("plots", "number_of_regions", *gtars_stats.STAT_COLUMNS):
         assert other[column] == row[column], column
 
     # A true "no answer", not a failure
     assert _results(out)["aa03"]["median_tss_dist"] is None
+
+
+def _filled(counts):
+    return {i: n for i, n in enumerate(counts) if n}
+
+
+def test_plot_numbers_count_every_region(references, tmp_path):
+    cache, out, ids = tmp_path / "cache", tmp_path / "out", tmp_path / "ids.tsv"
+    # A region that touches the end of its chromosome counts too
+    _write_bed(cache, "cc01", [*BED, ("chr1", 9990, 10000), ("chr2", 995, 1000)])
+    _write_bed(cache, "cc02", [("scaffold_9", 100, 110), ("scaffold_1", 5000, 5100)])
+    ids.write_text("cc01\ttest1\ncc02\t-\n")
+    assert fill_stats.run(ids, references, cache, out)["failed"] == 0
+
+    plots = _results(out)["cc01"]["plots"]
+    numbers = plots["distributions"]
+    positions = {k: _filled(v) for k, v in numbers["region_distribution"].items()}
+    # 100 bins of 100 bp on chr1
+    assert positions["chr1"] == {48: 1, 49: 1, 51: 1, 60: 1, 79: 1, 99: 1}
+    assert positions["chr2"] == {1: 1, 9: 1}
+    assert {k: len(v) for k, v in numbers["region_distribution"].items()} == {
+        "chr1": 100,
+        "chr2": 10,
+    }
+    widths = numbers["widths"]
+    assert sum(widths["counts"]) + widths["overflow"] == widths["total"] == 8
+    stats = numbers["chromosome_stats"]
+    assert {k: v["number_of_regions"] for k, v in stats.items()} == {
+        "chr1": 6,
+        "chr2": 2,
+    }
+    tss = numbers["tss_distances"]
+    # 2 kb per bin, the TSS between bins 49 and 50; upstream is negative
+    assert _filled(tss["counts"]) == {49: 2, 50: 2, 51: 1, 52: 1}
+    observed = plots["expected_partitions"]["rows"]
+    assert {r["partition"]: r["observed"] for r in observed} == {
+        "promoterCore": 1,
+        "promoterProx": 1,
+        "threeUTR": 1,
+        "exon": 1,
+        "intron": 1,
+        "intergenic": 3,
+    }
+
+    # A file without a reference: nothing that depends on the genome
+    row = _results(out)["cc02"]
+    assert not set(gtars_stats.STAT_COLUMNS) & set(row)
+    assert set(row["plots"]) == {"distributions"}
+    numbers = row["plots"]["distributions"]
+    # bbconf averages region_distribution over files, and these bins do not line up
+    assert "region_distribution" not in numbers
+    own_bins = numbers["region_distribution_own_bins"]
+    assert {k: sum(v) for k, v in own_bins.items()} == {
+        "scaffold_1": 1,
+        "scaffold_9": 1,
+    }
+
+
+def test_distances_follow_the_direction_of_the_gene(references, tmp_path):
+    gtf = tmp_path / "genes.gtf"
+    gene = 'chr1\tt\tgene\t{}\t{}\t.\t{}\t.\tgene_type "protein_coding";\n'
+    gtf.write_text(gene.format(1001, 2000, "+") + gene.format(5001, 6000, "-"))
+    tss = gtars_stats._index_gene_starts(gtf)
+    # 100 bp before and after the start of each gene; the - gene starts at 5999
+    middles = [900, 1100, 6099, 5899]
+    regions = gtars_stats.RegionSet.from_vectors(
+        ["chr1"] * 4 + ["chr2"], [*middles, 5], [m + 1 for m in (*middles, 5)]
+    )
+    found = gtars_stats.tss_distances(regions, tss)
+    assert sorted(found) == [-100, -100, 100, 100]
+
+    # The numbers already in BEDbase come from the index of gtars
+    gtf.write_text(gtf.read_text() + gene.format(1500, 2500, "+"))
+    theirs = gtars_stats.GenomicDistAnnotation.from_gtf(str(gtf)).tss_index()
+    ours = gtars_stats.tss_distances(regions, gtars_stats._index_gene_starts(gtf))
+    expected = [abs(d) for d in theirs.feature_distances(regions) if d is not None]
+    assert [abs(d) for d in ours] == expected
+
+
+def test_curve_shows_a_narrow_peak():
+    curve = plot_numbers.log_density([100] * 5000 + [1, 10_000_000, 0])
+    step = (curve["x_max"] - curve["x_min"]) / (curve["n"] - 1)
+    assert sum(curve["densities"]) * step == pytest.approx(1, abs=0.02)
+    peak = curve["densities"].index(max(curve["densities"]))
+    assert curve["x_min"] + peak * step == pytest.approx(2, abs=0.1)
+    assert plot_numbers.log_density([5]) is None
+    assert plot_numbers.log_density([5, 5, 5])["n"] == plot_numbers.CURVE_POINTS
 
 
 def test_restart_and_known_bad(references, tmp_path):
@@ -163,6 +247,8 @@ def test_restart_and_known_bad(references, tmp_path):
     with open(failures, "a") as f:
         f.write(json.dumps({"id": "x", "date": "2026-12-05", "error": "e"}) + "\n")
     assert fill_stats.known_bad_ids([failures]) == {"x"}
+    # It gets a new chance without its reference
+    assert fill_stats.known_bad_ids([failures], "-") == set()
 
 
 @pytest.fixture
@@ -238,10 +324,19 @@ def test_list_selects_by_missing_numbers(database, tmp_path):
 
     out = tmp_path / "todo.tsv"
     fill_stats.list_files(engine, out, ["hg38"], skip={"bad"})
-    assert out.read_text() == "new\thg38\nmislabelled\thg38\nold\thg38\n"
+    assert out.read_text() == "new\thg38\nno_tss\thg38\nmislabelled\thg38\nold\thg38\n"
+    # Files without a reference come last. One that failed with its reference is
+    # one of them, and an uploaded JSON null counts as nothing.
+    add("no_genome", 1, genome=None, distributions=JSON.NULL)
+    add("fly_with_plots", 2, genome="dm6", distributions={"distributions": {}})
+    fill_stats.list_files(
+        engine, out, ["hg38", "-"], skip={"bad"}, skip_always={"other_genome"}
+    )
+    listed = out.read_text().split()
+    assert listed[8:] == ["hg19_called_hg38", "-", "bad", "-", "no_genome", "-"]
     assert fill_stats.missing_ids(engine) == {"new", "mislabelled", "old", "bad"}
     fill_stats.list_files(engine, out, ["hg38"], skip={"bad"}, limit=2)
-    assert out.read_text() == "new\thg38\nmislabelled\thg38\n"
+    assert out.read_text() == "new\thg38\nno_tss\thg38\n"
 
 
 def _write_results(folder, *bed_ids):
@@ -252,7 +347,7 @@ def _write_results(folder, *bed_ids):
             stats |= {"gc_content": 0.123456, "exon_percentage": 0.33333333}
             stats |= {"median_tss_dist": 1234.5}
             row = {"id": bed_id, "genome": "hg38", "number_of_regions": 5}
-            row["gc_histogram"] = [0, 5]
+            row["plots"] = {"gc_histogram": [0, 5]}
             f.write(json.dumps(row | {"mean_region_width": 10.0} | stats) + "\n")
 
 
@@ -293,7 +388,7 @@ def test_save_changes_only_empty_statistics(database, tmp_path):
     assert _dump(engine)["bed_stats", "complete"]["exon_frequency"] == 3
 
 
-def test_save_adds_only_the_histogram_to_the_same_numbers(database, tmp_path):
+def test_save_adds_only_the_plot_numbers_to_the_same_statistics(database, tmp_path):
     engine, add = database
     results = tmp_path / "out"
     _write_results(results, "same", "other_numbers", "pig")
@@ -307,13 +402,31 @@ def test_save_adds_only_the_histogram_to_the_same_numbers(database, tmp_path):
     before = _dump(engine)
 
     counts = fill_stats.save(engine, results)
-    assert counts["(histogram written)"] == 1
+    assert counts["(plot numbers written)"] == 1
     assert counts["(written)"] == 0
     before["bed_stats", "same"]["distributions"] = {"gc_histogram": [0, 5]}
     assert _dump(engine) == before
-    (saved,) = results.glob("saved-histogram-*.txt")
+    (saved,) = results.glob("saved-plots-*.txt")
     assert saved.read_text() == "same\n"
-    assert fill_stats.save(engine, results)["(histogram written)"] == 0
+    assert fill_stats.save(engine, results)["(plot numbers written)"] == 0
+
+
+def test_save_without_a_reference_never_replaces_better_numbers(database, tmp_path):
+    engine, add = database
+    add("pig", genome="mm10", species="Sus scrofa")
+    add("human", gc_content=0.5, distributions={"gc_histogram": [1]})
+    results = tmp_path / "out"
+    results.mkdir()
+    plots = {"distributions": {"sequences": 1}}
+    with open(results / "results-a.jsonl", "w") as f:
+        for bed_id in ("pig", "human"):
+            row = {"id": bed_id, "genome": "-", "number_of_regions": 5}
+            row |= {"mean_region_width": 10.0, "plots": plots}
+            f.write(json.dumps(row) + "\n")
+    expected = _dump(engine)
+    expected["bed_stats", "pig"]["distributions"] = plots
+    fill_stats.save(engine, results, replace=True)
+    assert _dump(engine) == expected
 
 
 def test_save_rolls_back_a_batch_with_an_unknown_id(database, tmp_path, monkeypatch):
@@ -367,7 +480,7 @@ def test_blank_clears_only_the_genome_statistics_and_restore_puts_them_back(
     filled |= {"gc_content": 0.5, "median_tss_dist": None}
     add("pig", genome="mm10", species="Sus scrofa", **filled)
     add("not_calculated", genome="mm10", species="Sus scrofa")
-    add("human", species="Homo sapiens", **filled)
+    add("human", species="Homo sapiens", **filled, distributions={"a": 1})
 
     backup = tmp_path / "before.csv"
     counts = fill_stats.blank(engine, backup, ["hg38", "mm10"], dry_run=True)
