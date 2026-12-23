@@ -58,9 +58,18 @@ WRONGLY_HG38_DIGESTS = {
 # BEDbase has human and mouse references only. A file whose listed species holds
 # none of these words is from another genome than its stored name says, so
 # statistics against that name are meaningless. "virus" is here because viral
-# sequences are often mapped in a human or mouse context. Remove this when the
-# genome names are fixed.
-SPECIES_WORDS = ("homo", "human", "mus musculus", "mouse", "virus")
+# sequences are often mapped in a human or mouse context, and "synthetic
+# construct" because it does not name a species. Remove this when the genome names
+# are fixed.
+SPECIES_WORDS = (
+    "homo",
+    "human",
+    "mus musculus",
+    "mouse",
+    "virus",
+    "synthetic construct",
+)
+MOUSE_SPECIES = ("mus musculus", "mus")  # the whole name, in lower case
 HUMAN_GENOMES = ("hg38", "hg19")
 MOUSE_GENOMES = ("mm10",)
 
@@ -312,10 +321,11 @@ def _species_mismatch():
     metadata row does not match, so it stays in scope.
     """
     from bbconf.db_utils import Bed, BedMetadata
-    from sqlalchemy import and_, or_, select
+    from sqlalchemy import and_, func, or_, select
 
     name = BedMetadata.species_name
-    fits = or_(*(name.ilike(f"%{word}%") for word in SPECIES_WORDS))
+    is_mouse = func.lower(name).in_(MOUSE_SPECIES)
+    fits = or_(is_mouse, *(name.ilike(f"%{word}%") for word in SPECIES_WORDS))
     return (
         select(1)
         .where(
@@ -324,7 +334,7 @@ def _species_mismatch():
                 # Another species altogether, e.g. a pig file called mm10
                 and_(name.is_not(None), name != "", ~fits),
                 # Human and mouse are both known, so they tell on each other
-                and_(Bed.genome_alias.in_(HUMAN_GENOMES), name.ilike("mus musculus")),
+                and_(Bed.genome_alias.in_(HUMAN_GENOMES), is_mouse),
                 and_(Bed.genome_alias.in_(MOUSE_GENOMES), name.ilike("homo sapiens")),
             ),
         )

@@ -341,12 +341,21 @@ def test_a_species_that_does_not_fit_the_genome_is_out_of_scope(database, tmp_pa
     add("mouse_called_hg38", 3, species="Mus musculus")
     add("human_called_mm10", 2, genome="mm10", species="Homo sapiens")
     add("mouse", 1, genome="mm10", species="Mus musculus")
+    add("mus", 1, genome="mm10", species="Mus")
+    add("mus_called_hg38", 9, species="Mus")
 
     out = tmp_path / "todo.tsv"
     fill_stats.list_files(engine, out, ["hg38", "mm10"])
     listed = [line.split("\t")[0] for line in out.read_text().splitlines()]
     # Newest first; a file with no species name or an empty one stays in scope
-    assert listed == ["human", "no_species", "blank_species", "virus", "mouse"]
+    assert listed == [
+        "human",
+        "no_species",
+        "blank_species",
+        "virus",
+        "mouse",
+        "mus",
+    ]
     assert fill_stats.missing_ids(engine, ["hg38", "mm10"]) == set(listed)
 
 
