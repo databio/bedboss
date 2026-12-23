@@ -80,7 +80,7 @@ GRANT UPDATE (number_of_regions, mean_region_width, gc_content, median_tss_dist,
   intron_frequency, intron_percentage, promoterprox_frequency, promoterprox_percentage,
   promotercore_frequency, promotercore_percentage, intergenic_frequency,
   intergenic_percentage, fiveutr_frequency, fiveutr_percentage, threeutr_frequency,
-  threeutr_percentage) ON bed_stats TO bedbase_stats;
+  threeutr_percentage, distributions) ON bed_stats TO bedbase_stats;
 SQL
   printf "ALTER ROLE bedbase_stats PASSWORD '%s';\n" "$password"
 } | run_psql "$server user=postgres"
@@ -93,7 +93,7 @@ rights="$(
 SELECT has_table_privilege('bed', 'SELECT')
   AND has_table_privilege('bed_metadata', 'SELECT')
   AND has_table_privilege('bed_stats', 'SELECT')
-  AND (SELECT count(*) = 18 FROM pg_attribute
+  AND (SELECT count(*) = 19 FROM pg_attribute
        WHERE attrelid = 'bed_stats'::regclass AND attnum > 0 AND NOT attisdropped
          AND has_column_privilege(attrelid, attnum, 'UPDATE'))
   AND NOT has_any_column_privilege('bed', 'INSERT, UPDATE')

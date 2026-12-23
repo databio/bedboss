@@ -14,6 +14,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   - Chromosome names are matched by sequence, so a file that says `1` or `NC_000001.11` works the same as one that says `chr1`.
   - Promoter sizes are those of the old R statistics: 100 bp (core) and 2,000 bp (proximal).
   - `save` also writes the region count and mean width, because uploads could store a wrong width, or neither.
+  - `save` writes a histogram of the GC content (50 bins from 0 to 1) to `distributions["gc_histogram"]` in `bed_stats`. The website draws its GC plot from it.
   - Files whose listed species does not fit their genome name are left out: BEDbase has human and mouse references only, so statistics against the stored name would be meaningless. `blank` clears such statistics that were already saved, and `restore` puts them back.
 
 ## Changed:

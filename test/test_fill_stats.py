@@ -252,6 +252,7 @@ def _write_results(folder, *bed_ids):
             stats |= {"gc_content": 0.123456, "exon_percentage": 0.33333333}
             stats |= {"median_tss_dist": 1234.5}
             row = {"id": bed_id, "genome": "hg38", "number_of_regions": 5}
+            row["gc_histogram"] = [0, 5]
             f.write(json.dumps(row | {"mean_region_width": 10.0} | stats) + "\n")
 
 
@@ -278,8 +279,9 @@ def test_save_changes_only_empty_statistics(database, tmp_path):
     expected |= {"gc_content": 0.1235, "exon_percentage": 0.3333}
     expected |= {"median_tss_dist": 1234.5}
     expected |= {"number_of_regions": 5, "mean_region_width": 10.0}
-    before["bed_stats", "empty"] |= expected
-    before["bed_stats", "no_count"] |= expected
+    histogram = {"gc_histogram": [0, 5]}
+    before["bed_stats", "empty"] |= expected | {"distributions": {"a": 1} | histogram}
+    before["bed_stats", "no_count"] |= expected | {"distributions": histogram}
     assert after == before
     (saved,) = results.glob("saved-*.txt")
     assert saved.read_text() == "empty\nno_count\n"
@@ -289,6 +291,29 @@ def test_save_changes_only_empty_statistics(database, tmp_path):
 
     assert fill_stats.save(engine, results, replace=True)["(written)"] == 1
     assert _dump(engine)["bed_stats", "complete"]["exon_frequency"] == 3
+
+
+def test_save_adds_only_the_histogram_to_the_same_numbers(database, tmp_path):
+    engine, add = database
+    results = tmp_path / "out"
+    _write_results(results, "same", "other_numbers", "pig")
+    (row,) = [r for r in fill_stats.read_jsonl([results / "results-a.jsonl"])][:1]
+    numbers = fill_stats._database_values(row, gtars_stats.STAT_COLUMNS)
+    numbers = {c: numbers[f"new_{c}"] for c in gtars_stats.STAT_COLUMNS}
+    add("same", **numbers)
+    add("other_numbers", **numbers | {"exon_frequency": 4})
+    # Its statistics were cleared, and must stay so
+    add("pig", genome="mm10", species="Sus scrofa")
+    before = _dump(engine)
+
+    counts = fill_stats.save(engine, results)
+    assert counts["(histogram written)"] == 1
+    assert counts["(written)"] == 0
+    before["bed_stats", "same"]["distributions"] = {"gc_histogram": [0, 5]}
+    assert _dump(engine) == before
+    (saved,) = results.glob("saved-histogram-*.txt")
+    assert saved.read_text() == "same\n"
+    assert fill_stats.save(engine, results)["(histogram written)"] == 0
 
 
 def test_save_rolls_back_a_batch_with_an_unknown_id(database, tmp_path, monkeypatch):

@@ -466,8 +466,14 @@ def save(
     Write the results of ``run`` to the bed_stats table.
 
     Only SAVED_COLUMNS are written, always all of them together, so that no row
-    mixes numbers from two methods. The ids that were changed are written to
-    ``saved-<time>.txt`` in the results folder, for an undo.
+    mixes numbers from two methods, and the GC histogram. The histogram goes to
+    ``distributions["gc_histogram"]``; other keys in that column are kept. The
+    ids that were changed are written to ``saved-<time>.txt`` in the results
+    folder, for an undo.
+
+    A row that already has exactly these numbers but no histogram gets only the
+    histogram, also without ``replace``. Files whose species does not fit the
+    genome are never written, so that ``blank`` lasts.
 
     Args:
         engine: SQLAlchemy engine.
@@ -478,7 +484,7 @@ def save(
     Returns:
         Number of files in each group.
     """
-    from bbconf.db_utils import BedStats
+    from bbconf.db_utils import Bed, BedStats
     from sqlalchemy import bindparam, select, update
 
     from bedboss.bedstat.gtars_stats import SAVED_COLUMNS
@@ -487,9 +493,14 @@ def save(
     stmt = (
         update(table)
         .where(table.c.id == bindparam("bed_id"))
-        .values({c: bindparam(f"new_{c}") for c in SAVED_COLUMNS})
+        .values({c: bindparam(f"new_{c}") for c in (*SAVED_COLUMNS, "distributions")})
     )
-    stored_columns = [table.c[c] for c in ("id", *SAVED_COLUMNS)]
+    histogram_stmt = (
+        update(table)
+        .where(table.c.id == bindparam("bed_id"))
+        .values(distributions=bindparam("new_distributions"))
+    )
+    stored_columns = [table.c[c] for c in ("id", *SAVED_COLUMNS, "distributions")]
 
     calculated = {row["id"]: row for row in read_jsonl(results.glob("results-*.jsonl"))}
     writer = engine.execution_options(postgresql_readonly=False)
@@ -502,15 +513,21 @@ def save(
         with engine.connect() as conn:
             query = select(*stored_columns).where(table.c.id.in_(ids))
             stored = {row.id: row._mapping for row in conn.execute(query)}
-        to_write, mismatches = [], []
+            query = select(Bed.id).where(Bed.id.in_(ids), _species_mismatch())
+            wrong_species = set(conn.scalars(query))
+        to_write, only_histogram, mismatches = [], [], []
         for bed_id in ids:
             row = calculated[bed_id]
             group = _save_group(row, stored.get(bed_id), SAVED_COLUMNS)
+            if bed_id in wrong_species:
+                group = "species does not fit"
             counts[group] += 1
             if group == "count differs":
                 mismatches.append(row)
             elif group == "fill" or (group == "has statistics" and replace):
                 to_write.append(row)
+            elif group == "add histogram":
+                only_histogram.append(row)
             if bed_id in stored and not math.isclose(
                 row["mean_region_width"],
                 stored[bed_id]["mean_region_width"] or 0,
@@ -519,29 +536,45 @@ def save(
             ):
                 counts["(mean width differs)"] += 1
         if dry_run:
-            examples += to_write[: 5 - len(examples)]
+            examples += (to_write + only_histogram)[: 5 - len(examples)]
             continue
 
         with open(results / f"failures-save-{now}.jsonl", "a", encoding="utf-8") as f:
             for row in mismatches:
                 error = "number of regions differs from the stored one"
                 f.write(json.dumps(_failure(row["id"], row["genome"], error)) + "\n")
-        if not to_write:
+        if not to_write and not only_histogram:
             continue
         with writer.begin() as conn:
-            changed = conn.execute(
-                stmt, [_database_values(row, SAVED_COLUMNS) for row in to_write]
-            ).rowcount
-            if changed != len(to_write):  # the exception rolls the batch back
-                raise RuntimeError(f"{changed} rows changed, expected {len(to_write)}")
-            # Before the commit, so that no saved id can be missing from the file
-            with open(results / f"saved-{now}.txt", "a", encoding="utf-8") as f:
-                f.writelines(f"{row['id']}\n" for row in to_write)
+            for statement, rows, columns, name in (
+                (stmt, to_write, SAVED_COLUMNS, "saved"),
+                (histogram_stmt, only_histogram, (), "saved-histogram"),
+            ):
+                if not rows:
+                    continue
+                values = [
+                    _database_values(row, columns)
+                    | {"new_distributions": _with_histogram(row, stored.get(row["id"]))}
+                    for row in rows
+                ]
+                changed = conn.execute(statement, values).rowcount
+                if changed != len(rows):  # the exception rolls the batch back
+                    raise RuntimeError(f"{changed} rows changed, expected {len(rows)}")
+                # Before the commit, so that no saved id can be missing from the file
+                with open(results / f"{name}-{now}.txt", "a", encoding="utf-8") as f:
+                    f.writelines(f"{row['id']}\n" for row in rows)
         counts["(written)"] += len(to_write)
+        counts["(histogram written)"] += len(only_histogram)
         time.sleep(SAVE_PAUSE)
     for row in examples:
         print(json.dumps(_database_values(row, SAVED_COLUMNS)))
     return counts
+
+
+def _with_histogram(row: dict, stored: dict | None) -> dict:
+    """The stored distributions, with the GC histogram of this result."""
+    distributions = (stored and stored["distributions"]) or {}
+    return distributions | {"gc_histogram": row["gc_histogram"]}
 
 
 def _save_group(row: dict, stored: dict | None, columns: Iterable[str]) -> str:
@@ -553,6 +586,10 @@ def _save_group(row: dict, stored: dict | None, columns: Iterable[str]) -> str:
         return "fill"
     new = _database_values(row, columns)
     if all(stored[c] == new[f"new_{c}"] for c in columns):
+        if row.get("gc_histogram") != (stored["distributions"] or {}).get(
+            "gc_histogram"
+        ):
+            return "add histogram"
         return "same"
     return "has statistics"
 
