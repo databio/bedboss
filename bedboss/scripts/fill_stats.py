@@ -9,11 +9,14 @@ commands add GC content, TSS distance and genomic partitions with gtars:
 - ``run`` calculates them and writes result files (no database).
 - ``save`` writes the results to the database.
 - ``nightly`` does all of it for the newest files.
+- ``blank`` clears statistics that were calculated against the wrong genome,
+  and ``restore`` puts them back.
 
 Heavy imports (gtars, sqlalchemy, the bbconf agent) are deferred into the
 functions that need them, so importing this module for its CLI app stays cheap.
 """
 
+import csv
 import json
 import logging
 import math
@@ -51,6 +54,15 @@ WRONGLY_HG38_DIGESTS = {
     "Dx_M8skbJqROkfXhhQRtWejcCyewRbdL": "hg19",  # GRCh38-igenomes-build37-2-ncbi
     "JL56x8L1q1Fs_-jHvZxBG01Vitac-CmO": "mm10",  # GRCm38.p6-fasta-genomic-GCA-ncbi
 }
+
+# BEDbase has human and mouse references only. A file whose listed species holds
+# none of these words is from another genome than its stored name says, so
+# statistics against that name are meaningless. "virus" is here because viral
+# sequences are often mapped in a human or mouse context. Remove this when the
+# genome names are fixed.
+SPECIES_WORDS = ("homo", "human", "mus musculus", "mouse", "virus")
+HUMAN_GENOMES = ("hg38", "hg19")
+MOUSE_GENOMES = ("mm10",)
 
 BED_FILE_URL = "https://api.bedbase.org/v1/objects/bed.{id}.bed_file/access/http/bytes"
 DOWNLOAD_TRIES = 3
@@ -174,6 +186,55 @@ def save_command(
 
 
 @fill_stats_app.command(
+    "blank",
+    help="Clear the GC content, TSS distance and partitions of files whose "
+    "listed species does not fit their genome name. The region count and the "
+    "mean width are kept. `restore` undoes it.",
+)
+def blank_command(
+    bedbase_config: Path = typer.Option(
+        ..., exists=True, help="Path to the bedbase config file"
+    ),
+    backup: Path = typer.Option(
+        ..., help="CSV file for the old values, for `restore`. Must not exist."
+    ),
+    genomes: str = typer.Option(DEFAULT_GENOMES, help="Genomes, separated by commas"),
+    dry_run: bool = typer.Option(
+        False, help="Write the backup and count, but change nothing"
+    ),
+):
+    if not dry_run:
+        refuse_if_locked()
+    engine = open_engine(bedbase_config)
+    counts = blank(engine, backup, genomes.split(","), dry_run)
+    for group, count in counts.items():
+        print(f"{group}: {count:,}")
+    print(f"Old values written to {backup}")
+
+
+@fill_stats_app.command(
+    "restore",
+    help="Put back the statistics that `blank` cleared. A file that has "
+    "statistics again is left alone.",
+)
+def restore_command(
+    bedbase_config: Path = typer.Option(
+        ..., exists=True, help="Path to the bedbase config file"
+    ),
+    backup: Path = typer.Option(
+        ..., exists=True, help="The CSV file that `blank` wrote"
+    ),
+    dry_run: bool = typer.Option(False, help="Only show what would be restored"),
+):
+    if not dry_run:
+        refuse_if_locked()
+    engine = open_engine(bedbase_config)
+    counts = restore(engine, backup, dry_run)
+    for group, count in counts.items():
+        print(f"{group}: {count:,}")
+
+
+@fill_stats_app.command(
     "nightly", help="List, run and save the newest files without statistics."
 )
 def nightly_command(
@@ -241,6 +302,36 @@ def open_engine(bedbase_config: str | Path):
     return BedBaseAgent(str(bedbase_config), init_ml=False).config.db_engine.engine
 
 
+def _species_mismatch():
+    """
+    SQL condition: the listed species does not fit the stored genome name.
+
+    ``LIKE``, not a regular expression, so that the same condition runs on the
+    SQLite database the tests use. Correlated on ``Bed``, so that it can be
+    added to a query that does not join ``bed_metadata``. A file with no
+    metadata row does not match, so it stays in scope.
+    """
+    from bbconf.db_utils import Bed, BedMetadata
+    from sqlalchemy import and_, or_, select
+
+    name = BedMetadata.species_name
+    fits = or_(*(name.ilike(f"%{word}%") for word in SPECIES_WORDS))
+    return (
+        select(1)
+        .where(
+            BedMetadata.id == Bed.id,
+            or_(
+                # Another species altogether, e.g. a pig file called mm10
+                and_(name.is_not(None), name != "", ~fits),
+                # Human and mouse are both known, so they tell on each other
+                and_(Bed.genome_alias.in_(HUMAN_GENOMES), name.ilike("mus musculus")),
+                and_(Bed.genome_alias.in_(MOUSE_GENOMES), name.ilike("homo sapiens")),
+            ),
+        )
+        .exists()
+    )
+
+
 def _in_scope(genomes: Iterable[str]):
     """SQL condition: files of these genomes, unless the genome label is wrong."""
     from bbconf.db_utils import Bed
@@ -252,6 +343,7 @@ def _in_scope(genomes: Iterable[str]):
             Bed.genome_digest.is_(None),
             Bed.genome_digest.not_in(list(WRONGLY_HG38_DIGESTS)),
         ),
+        ~_species_mismatch(),
     )
 
 
@@ -282,7 +374,7 @@ def list_files(
         Number of files listed, by genome.
     """
     from bbconf.db_utils import Bed, BedStats
-    from sqlalchemy import func, select
+    from sqlalchemy import func, or_, select
 
     in_scope = _in_scope(genomes)
     query = (
@@ -333,7 +425,21 @@ def list_files(
             .select_from(Bed)
             .where(Bed.genome_digest.in_(list(WRONGLY_HG38_DIGESTS)))
         )
+        # Not the files the line above counts, so the two do not overlap
+        wrong_species = conn.scalar(
+            select(func.count())
+            .select_from(Bed)
+            .where(
+                Bed.genome_alias.in_(genomes),
+                or_(
+                    Bed.genome_digest.is_(None),
+                    Bed.genome_digest.not_in(list(WRONGLY_HG38_DIGESTS)),
+                ),
+                _species_mismatch(),
+            )
+        )
     print(f"Not listed: {wrong_label:,} files with a wrong genome label")
+    print(f"Not listed: {wrong_species:,} files whose species does not fit the genome")
     print(f"Not listed: {no_row:,} files with no bed_stats row")
     print(f"Not listed: {partial:,} files with GC content but no partitions")
     return counts
@@ -462,6 +568,149 @@ def _database_values(row: dict, columns: Iterable[str]) -> dict:
             value = round(value, 2)  # as gtars does for uploads
         values[f"new_{column}"] = value
     return values
+
+
+# --------------------------------------------------------------------------- #
+# Blanking statistics that cannot be right
+# --------------------------------------------------------------------------- #
+
+
+def _blank_query(genomes: Iterable[str]):
+    """Rows whose statistics were calculated against the wrong genome."""
+    from bbconf.db_utils import Bed, BedStats
+    from sqlalchemy import select
+
+    from bedboss.bedstat.gtars_stats import STAT_COLUMNS
+
+    table = BedStats.__table__
+    return (
+        select(table.c.id, *(table.c[c] for c in STAT_COLUMNS))
+        .join(Bed, Bed.id == table.c.id)
+        .where(
+            Bed.genome_alias.in_(list(genomes)),
+            _species_mismatch(),
+            table.c.gc_content.is_not(None),
+        )
+        .order_by(table.c.id)
+    )
+
+
+def blank(
+    engine, backup: Path, genomes: Iterable[str], dry_run: bool = False
+) -> Counter:
+    """
+    Clear the genome-dependent statistics of files whose species does not fit.
+
+    The region count and the mean width are kept: they come from the BED file
+    itself and are right whatever the genome is. The old values are written to
+    ``backup`` as CSV before anything changes; ``restore`` puts them back.
+
+    Args:
+        engine: SQLAlchemy engine.
+        backup: CSV file to write. It must not exist.
+        genomes: Values of Bed.genome_alias to include.
+        dry_run: Write the backup and count, but change nothing.
+
+    Returns:
+        Number of files found and blanked.
+    """
+    from bbconf.db_utils import BedStats
+    from sqlalchemy import update
+
+    from bedboss.bedstat.gtars_stats import STAT_COLUMNS
+
+    if backup.exists():
+        raise FileExistsError(f"{backup} exists; pick a name that does not")
+    table = BedStats.__table__
+    with engine.connect() as conn:
+        rows = [dict(row._mapping) for row in conn.execute(_blank_query(genomes))]
+    with open(backup, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, ["id", *STAT_COLUMNS])
+        writer.writeheader()
+        writer.writerows(rows)
+
+    counts = Counter({"found": len(rows)})
+    if dry_run or not rows:
+        return counts
+    ids = [row["id"] for row in rows]
+    writer_engine = engine.execution_options(postgresql_readonly=False)
+    for start in range(0, len(ids), SAVE_BATCH):
+        batch = ids[start : start + SAVE_BATCH]
+        with writer_engine.begin() as conn:
+            changed = conn.execute(
+                update(table)
+                .where(table.c.id.in_(batch))
+                .values(dict.fromkeys(STAT_COLUMNS, None))
+            ).rowcount
+            if changed != len(batch):  # the exception rolls the batch back
+                raise RuntimeError(f"{changed} rows changed, expected {len(batch)}")
+        counts["(blanked)"] += len(batch)
+        time.sleep(SAVE_PAUSE)
+    return counts
+
+
+def restore(engine, backup: Path, dry_run: bool = False) -> Counter:
+    """
+    Put back the statistics that ``blank`` cleared.
+
+    A file that has statistics again is left alone, so that a restore cannot
+    overwrite newer numbers.
+
+    Args:
+        engine: SQLAlchemy engine.
+        backup: The CSV file ``blank`` wrote.
+        dry_run: Only count, and change nothing.
+
+    Returns:
+        Number of files in each group.
+    """
+    from bbconf.db_utils import BedStats
+    from sqlalchemy import bindparam, select, update
+
+    from bedboss.bedstat.gtars_stats import STAT_COLUMNS
+
+    table = BedStats.__table__
+    with open(backup, encoding="utf-8", newline="") as f:
+        saved = {
+            row["id"]: {
+                c: (float(row[c]) if row[c] != "" else None) for c in STAT_COLUMNS
+            }
+            for row in csv.DictReader(f)
+        }
+    stmt = (
+        update(table)
+        .where(table.c.id == bindparam("bed_id"), table.c.gc_content.is_(None))
+        .values({c: bindparam(f"new_{c}") for c in STAT_COLUMNS})
+    )
+    counts = Counter()
+    writer_engine = engine.execution_options(postgresql_readonly=False)
+    order = sorted(saved)
+    for start in range(0, len(order), SAVE_BATCH):
+        ids = order[start : start + SAVE_BATCH]
+        with engine.connect() as conn:
+            query = select(table.c.id).where(
+                table.c.id.in_(ids), table.c.gc_content.is_not(None)
+            )
+            has_stats = set(conn.scalars(query))
+        to_write = [bed_id for bed_id in ids if bed_id not in has_stats]
+        counts["has statistics"] += len(has_stats)
+        counts["restore"] += len(to_write)
+        if dry_run or not to_write:
+            continue
+        with writer_engine.begin() as conn:
+            changed = conn.execute(
+                stmt,
+                [
+                    {"bed_id": bed_id}
+                    | {f"new_{c}": v for c, v in saved[bed_id].items()}
+                    for bed_id in to_write
+                ],
+            ).rowcount
+            if changed != len(to_write):  # the exception rolls the batch back
+                raise RuntimeError(f"{changed} rows changed, expected {len(to_write)}")
+        counts["(restored)"] += len(to_write)
+        time.sleep(SAVE_PAUSE)
+    return counts
 
 
 # --------------------------------------------------------------------------- #

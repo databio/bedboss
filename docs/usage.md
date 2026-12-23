@@ -1013,6 +1013,56 @@ Here you can see the command-line usage instructions for the main bedboss comman
 
 ```
 
+## `bedboss fill-stats blank --help`
+```console
+
+ Usage: bedboss fill-stats blank [OPTIONS]                                      
+                                                                                
+ Clear the GC content, TSS distance and partitions of files whose listed        
+ species does not fit their genome name. The region count and the mean width    
+ are kept. `restore` undoes it.                                                 
+                                                                                
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ *  --bedbase-config                    <path>  Path to the bedbase config    │
+│                                                file                          │
+│                                                [required]                    │
+│ *  --backup                            <path>  CSV file for the old values,  │
+│                                                for `restore`. Must not       │
+│                                                exist.                        │
+│                                                [required]                    │
+│    --genomes                           <str>   Genomes, separated by commas  │
+│                                                [default: hg38,hg19,mm10]     │
+│    --dry-run           --no-dry-run    <bool>  Write the backup and count,   │
+│                                                but change nothing            │
+│                                                [default: no-dry-run]         │
+│    --help                              <bool>  Show this message and exit.   │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+```
+
+## `bedboss fill-stats restore --help`
+```console
+
+ Usage: bedboss fill-stats restore [OPTIONS]                                    
+                                                                                
+ Put back the statistics that `blank` cleared. A file that has statistics again 
+ is left alone.                                                                 
+                                                                                
+╭─ Options ────────────────────────────────────────────────────────────────────╮
+│ *  --bedbase-config                    <path>  Path to the bedbase config    │
+│                                                file                          │
+│                                                [required]                    │
+│ *  --backup                            <path>  The CSV file that `blank`     │
+│                                                wrote                         │
+│                                                [required]                    │
+│    --dry-run           --no-dry-run    <bool>  Only show what would be       │
+│                                                restored                      │
+│                                                [default: no-dry-run]         │
+│    --help                              <bool>  Show this message and exit.   │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+```
+
 ## `bedboss fill-stats nightly --help`
 ```console
 

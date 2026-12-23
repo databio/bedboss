@@ -170,18 +170,28 @@ def database():
     """An empty database, and a function that adds a file to it."""
     import datetime
 
-    from bbconf.db_utils import Bed, BedStats
+    from bbconf.db_utils import Bed, BedMetadata, BedStats
     from sqlalchemy import create_engine
-    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.dialects.postgresql import ARRAY, JSONB
     from sqlalchemy.ext.compiler import compiles
     from sqlalchemy.orm import Session
 
     compiles(JSONB, "sqlite")(lambda *_, **__: "JSON")
+    # bed_metadata has a Postgres array column; the tests never read it
+    compiles(ARRAY, "sqlite")(lambda *_, **__: "JSON")
     engine = create_engine("sqlite://")
-    for model in (Bed, BedStats):
+    for model in (Bed, BedMetadata, BedStats):
         model.__table__.create(engine)
 
-    def add(bed_id, day=1, genome="hg38", processed=False, digest=None, **stats):
+    def add(
+        bed_id,
+        day=1,
+        genome="hg38",
+        processed=False,
+        digest=None,
+        species="Homo sapiens",
+        **stats,
+    ):
         date = datetime.datetime(2026, 1, day, tzinfo=datetime.timezone.utc)
         with Session(engine) as session:
             session.add(
@@ -195,6 +205,8 @@ def database():
                 )
             )
             session.flush()
+            if species is not None:
+                session.add(BedMetadata(id=bed_id, species_name=species))
             row = {"number_of_regions": 5, "mean_region_width": 10.0} | stats
             session.add(BedStats(id=bed_id, **row))
             session.commit()
@@ -291,3 +303,86 @@ def test_save_rolls_back_a_batch_with_an_unknown_id(database, tmp_path, monkeypa
         fill_stats.save(engine, results)
     assert _dump(engine) == before
     assert not list(results.glob("saved-*.txt"))
+
+
+def test_a_species_that_does_not_fit_the_genome_is_out_of_scope(database, tmp_path):
+    engine, add = database
+    add("human", 9)
+    add("no_species", 8, species=None)
+    add("blank_species", 7, species="")
+    add("virus", 6, species="Human immunodeficiency virus 1")
+    add("pig_called_mm10", 5, genome="mm10", species="Sus scrofa")
+    add("arabidopsis", 4, species="Arabidopsis thaliana")
+    add("mouse_called_hg38", 3, species="Mus musculus")
+    add("human_called_mm10", 2, genome="mm10", species="Homo sapiens")
+    add("mouse", 1, genome="mm10", species="Mus musculus")
+
+    out = tmp_path / "todo.tsv"
+    fill_stats.list_files(engine, out, ["hg38", "mm10"])
+    listed = [line.split("\t")[0] for line in out.read_text().splitlines()]
+    # Newest first; a file with no species name or an empty one stays in scope
+    assert listed == ["human", "no_species", "blank_species", "virus", "mouse"]
+    assert fill_stats.missing_ids(engine, ["hg38", "mm10"]) == set(listed)
+
+
+def test_blank_clears_only_the_genome_statistics_and_restore_puts_them_back(
+    database, tmp_path
+):
+    engine, add = database
+    filled = {column: 3.0 for column in gtars_stats.STAT_COLUMNS}
+    filled |= {"gc_content": 0.5, "median_tss_dist": None}
+    add("pig", genome="mm10", species="Sus scrofa", **filled)
+    add("not_calculated", genome="mm10", species="Sus scrofa")
+    add("human", species="Homo sapiens", **filled)
+
+    backup = tmp_path / "before.csv"
+    counts = fill_stats.blank(engine, backup, ["hg38", "mm10"], dry_run=True)
+    assert counts == {"found": 1}
+    before = _dump(engine)
+
+    backup.unlink()
+    counts = fill_stats.blank(engine, backup, ["hg38", "mm10"])
+    assert counts == {"found": 1, "(blanked)": 1}
+    after = _dump(engine)
+    pig = after["bed_stats", "pig"]
+    assert all(pig[column] is None for column in gtars_stats.STAT_COLUMNS)
+    # The region count and the width come from the BED file, so they are kept
+    assert (pig["number_of_regions"], pig["mean_region_width"]) == (5, 10.0)
+    assert after["bed_stats", "human"] == before["bed_stats", "human"]
+    assert after["bed_stats", "not_calculated"] == before["bed_stats", "not_calculated"]
+
+    assert fill_stats.restore(engine, backup, dry_run=True) == {
+        "restore": 1,
+        "has statistics": 0,
+    }
+    assert _dump(engine) == after
+    assert fill_stats.restore(engine, backup)["(restored)"] == 1
+    assert _dump(engine) == before
+
+
+def test_restore_leaves_statistics_that_came_back(database, tmp_path):
+    engine, add = database
+    filled = {column: 3.0 for column in gtars_stats.STAT_COLUMNS} | {"gc_content": 0.5}
+    add("pig", genome="mm10", species="Sus scrofa", **filled)
+    backup = tmp_path / "before.csv"
+    fill_stats.blank(engine, backup, ["hg38", "mm10"])
+
+    # As if somebody saved new numbers after the blanking
+    with engine.begin() as conn:
+        from bbconf.db_utils import BedStats
+        from sqlalchemy import update
+
+        conn.execute(update(BedStats.__table__).values(gc_content=0.9))
+    counts = fill_stats.restore(engine, backup)
+    assert counts == {"has statistics": 1, "restore": 0}
+    assert _dump(engine)["bed_stats", "pig"]["gc_content"] == 0.9
+
+
+def test_blank_refuses_to_overwrite_a_backup(database, tmp_path):
+    engine, add = database
+    add("pig", genome="mm10", species="Sus scrofa")
+    backup = tmp_path / "before.csv"
+    backup.write_text("keep me\n")
+    with pytest.raises(FileExistsError):
+        fill_stats.blank(engine, backup, ["hg38", "mm10"])
+    assert backup.read_text() == "keep me\n"
