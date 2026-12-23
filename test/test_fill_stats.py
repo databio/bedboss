@@ -4,9 +4,11 @@ import gzip
 import json
 
 import pytest
+from bbconf.models.bed_models import BedStatsModel
 from sqlalchemy import JSON
 
 from bedboss.bedstat import gtars_stats, plot_numbers
+from bedboss.bedstat.bedstat import bedstat
 from bedboss.scripts import fill_stats
 
 # One gene on the + strand of chr1, 5000-7999 (1-based GTF: 5001-8000), with
@@ -533,3 +535,30 @@ def test_blank_refuses_to_overwrite_a_backup(database, tmp_path):
     with pytest.raises(FileExistsError):
         fill_stats.blank(engine, backup, ["hg38", "mm10"])
     assert backup.read_text() == "keep me\n"
+
+
+def test_uploads_save_the_same_statistics(references, tmp_path):
+    """A full upload and `fill-stats` must not disagree about a file."""
+    cache, out, ids = tmp_path / "cache", tmp_path / "out", tmp_path / "ids.tsv"
+    _write_bed(cache, "cc01", BED)
+    _write_bed(cache, "cc02", [("scaffold_9", 100, 110), ("scaffold_1", 5000, 5100)])
+    ids.write_text("cc01\ttest1\ncc02\t-\n")
+    assert fill_stats.run(ids, references, cache, out)["failed"] == 0
+    rows = _results(out)
+
+    bed = cache / "c" / "c" / "cc01.bed.gz"
+    values = bedstat(bed, "test1", references)
+    saved = fill_stats._database_values(rows["cc01"], gtars_stats.SAVED_COLUMNS)
+    assert {f"new_{c}": values[c] for c in gtars_stats.SAVED_COLUMNS} == {
+        k: v for k, v in saved.items() if k != "bed_id"
+    }
+    assert values["distributions"] == rows["cc01"]["plots"]
+    # Every value has a column, or bbconf would drop it
+    assert set(values) <= set(BedStatsModel.model_fields)
+
+    # Labelled with a genome it does not fit, or no references at all
+    other = cache / "c" / "c" / "cc02.bed.gz"
+    for genome, folder in (("test1", references), ("dm6", references), ("hg38", None)):
+        values = bedstat(other, genome, folder)
+        assert "gc_content" not in values
+        assert values["distributions"] == rows["cc02"]["plots"]

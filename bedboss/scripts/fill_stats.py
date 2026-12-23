@@ -662,16 +662,11 @@ def _save_group(row: dict, stored: dict | None, columns: Iterable[str]) -> str:
 
 
 def _database_values(row: dict, columns: Iterable[str]) -> dict:
-    """Parameters of the update statement. The only place that rounds numbers."""
-    values = {"bed_id": row["id"]}
-    for column in columns:
-        value = row[column]
-        if column == "gc_content" or column.endswith("_percentage"):
-            value = round(value, 4)
-        elif column == "mean_region_width":
-            value = round(value, 2)  # as gtars does for uploads
-        values[f"new_{column}"] = value
-    return values
+    """Parameters of the update statement."""
+    from bedboss.bedstat.gtars_stats import rounded
+
+    values = rounded({column: row[column] for column in columns})
+    return {"bed_id": row["id"]} | {f"new_{c}": v for c, v in values.items()}
 
 
 # --------------------------------------------------------------------------- #

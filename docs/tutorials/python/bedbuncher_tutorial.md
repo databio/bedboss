@@ -24,7 +24,6 @@ bedboss bunch \
   --bedset-name bedset1 \
   --pep path/to/pep.yaml \
   --outfolder path/to/output/dir \
-  --heavy \
   --upload-pephub \
   --upload-s3 
 ```
@@ -38,7 +37,6 @@ run_bedbuncher_form_pep(
     bedset_pep=pep,
     output_folder=outfolder,
     bedset_name=bedset_name,
-    heavy=heavy,
     upload_pephub=upload_pephub,
     upload_s3=upload_s3,
     no_fail=no_fail,

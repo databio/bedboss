@@ -202,6 +202,18 @@ def calculate_stats(bed_path: str | Path, refs: References | None) -> dict:
     return stats
 
 
+def rounded(stats: dict) -> dict:
+    """Round statistics for the database. The only place that rounds numbers."""
+    values = {}
+    for column, value in stats.items():
+        if column == "gc_content" or column.endswith("_percentage"):
+            value = round(value, 4)
+        elif column == "mean_region_width":
+            value = round(value, 2)  # as gtars does for uploads
+        values[column] = value
+    return values
+
+
 def tss_distances(regions: RegionSet, tss: dict[str, object]) -> list[float]:
     """
     Distance of each region's middle to the nearest gene start.

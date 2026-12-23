@@ -65,11 +65,7 @@ bedboss check-requirements
 ```
 
 
-To install all R dependencies, you can run the following command:
-
-```bash
-bedboss install-requirements
-```
+R is not needed. For GC content, TSS distance and genomic partitions, build the [reference files](how-to/how-to-install-requirements.md) once.
 
 Additionally, sometimes you would need to have UCSC tools installed on your system.
 To install UCSC tools, follow initial instructions from the [UCSC website](https://genome.ucsc.edu/goldenpath/help/bigBed.html).

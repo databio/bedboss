@@ -84,8 +84,7 @@ def get_genome_digest(genome: str) -> str | None:
     Return the canonical seqcol digest for a standardized genome alias.
 
     Uses the pinned ``CANONICAL_GENOME_DIGESTS`` registry (the same digests used
-    for bigBed chrom sizes and refgenie FASTA pulls). Returns ``None`` for
-    genomes without a canonical digest.
+    for bigBed chrom sizes). Returns ``None`` for genomes without one.
     """
     return CANONICAL_GENOME_DIGESTS.get(genome)
 

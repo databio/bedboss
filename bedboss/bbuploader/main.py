@@ -36,7 +36,6 @@ from bedboss.bbuploader.utils import (
 )
 from bedboss.bedboss import run_all
 from bedboss.bedbuncher.bedbuncher import run_bedbuncher
-from bedboss.bedstat.r_service import RServiceManager
 from bedboss.const import MAX_FILE_SIZE, UNDEFINED_REFERENCE_GENOME
 from bedboss.exceptions import BedBossException, QualityException
 from bedboss.refgenome_validator.main import ReferenceValidator
@@ -84,6 +83,7 @@ def upload_all(
     overwrite_bedset=False,
     overwrite_downloads=False,
     lite=False,
+    references: str = None,
 ):
     """
     Main function responsible for processing bed files from PEPHub.
@@ -108,6 +108,7 @@ def upload_all(
         reinit_skipper: If True, skipper will be reinitialized and all log files cleaned.
         overwrite_downloads: Re-download preloaded files even if they already exist locally.
         lite: Lite mode, skipping statistic processing for memory optimization and time saving.
+        references: Folder made by `bedboss fill-stats prep`, for the statistics that need the genome.
     """
 
     phc = PEPHubClient()
@@ -148,13 +149,6 @@ def upload_all(
         version=__version__,
         recover=True,
     )
-
-    if not lite:
-        _LOGGER.info("Initializing R service for statistics")
-        r_service = RServiceManager()
-    else:
-        _LOGGER.info("Lite mode: R service disabled")
-        r_service = None
 
     for gse_pep in pep_annotation_list.results:
         count += 1
@@ -216,7 +210,7 @@ def upload_all(
                     overwrite_bedset=overwrite_bedset,
                     overwrite_downloads=overwrite_downloads,
                     lite=lite,
-                    r_service=r_service,
+                    references=references,
                     pm=pm,
                 )
             except Exception as err:
@@ -412,6 +406,7 @@ def upload_gse(
     overwrite_bedset=True,
     overwrite_downloads=False,
     lite=False,
+    references: str = None,
 ):
     """
     Upload bed files from GEO series to BedBase.
@@ -434,6 +429,7 @@ def upload_gse(
         overwrite_bedset: Overwrite existing bedset.
         overwrite_downloads: Re-download preloaded files even if they already exist locally.
         lite: Lite mode, skipping statistic processing for memory optimization and time saving.
+        references: Folder made by `bedboss fill-stats prep`, for the statistics that need the genome.
     """
     _LOGGER.info(f"Initializing BedBaseAgent with config: '{bedbase_config}'")
     bbagent = BedBaseAgent(config=bedbase_config, init_ml=not lite)
@@ -491,6 +487,7 @@ def upload_gse(
                 use_skipper=use_skipper,
                 reinit_skipper=reinit_skipper,
                 lite=lite,
+                references=references,
             )
         except Exception as e:
             _LOGGER.error(f"Processing of '{gse_id}' failed with error: {e}")
@@ -551,7 +548,7 @@ def _upload_gse(
     preload: bool = True,
     lite=False,
     max_file_size: int = 20 * 1000000,
-    r_service: RServiceManager = None,
+    references: str = None,
     pm: pypiper.PipelineManager = None,
 ) -> ProjectProcessingStatus:
     """
@@ -577,7 +574,7 @@ def _upload_gse(
         lite: Lite mode, skipping statistic processing for memory optimization and time saving.
         max_file_size: Maximum file size in bytes. Default: 20MB.
         pm: PipelineManager object.
-        r_service: RServiceManager object.
+        references: Folder made by `bedboss fill-stats prep`, for the statistics that need the genome.
 
     Returns:
         ProjectProcessingStatus with counts of processed, skipped, and failed samples.
@@ -627,13 +624,6 @@ def _upload_gse(
         stop_pipeline = True
     else:
         stop_pipeline = False
-
-    if not lite and not r_service:
-        r_service = RServiceManager()
-    elif lite:
-        r_service = None
-    else:
-        r_service = r_service
 
     for counter, project_sample in enumerate(project.samples):
         _LOGGER.info(f">> Processing {counter + 1} / {total_sample_number}")
@@ -795,7 +785,7 @@ def _upload_gse(
                 force_overwrite=overwrite,
                 lite=lite,
                 pm=pm,
-                r_service=r_service,
+                references=references,
                 reference_genome_validator=reference_validator,
             )
             _LOGGER.info(
@@ -857,7 +847,6 @@ def _upload_gse(
             output_folder=os.path.join(outfolder, "outputs"),
             name=gse,
             description=project.description,
-            heavy=False,  # TODO: set to False because can't handle bedset > 10 files
             upload_s3=True,
             no_fail=True,
             force_overwrite=overwrite_bedset,

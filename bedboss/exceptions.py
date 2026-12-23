@@ -11,19 +11,6 @@ class BedBossException(Exception):
         super().__init__(reason)
 
 
-class OpenSignalMatrixException(BedBossException):
-    """Exception when Open Signal Matrix does not exist."""
-
-    def __init__(self, reason: str = "") -> None:
-        """
-        Optionally provide explanation for exceptional condition.
-
-        Args:
-            reason: Some context why error occurred while using Open Signal Matrix.
-        """
-        super().__init__(reason)
-
-
 class QualityException(BedBossException):
     """Exception, when quality test of the bed file didn't pass."""
 

@@ -63,11 +63,3 @@ coloredlogs.install(
     datefmt="%H:%M:%S",
     fmt="[%(levelname)s] [%(asctime)s] [PEPHUBCLIENT] %(message)s",
 )
-
-_LOGGER_REFGENIE = logging.getLogger("refgenie")
-_LOGGER_REFGENIE.propagate = False
-coloredlogs.install(
-    logger=_LOGGER_REFGENIE,
-    datefmt="%H:%M:%S",
-    fmt="[%(levelname)s] [%(asctime)s] [REFGENIE] %(message)s",
-)

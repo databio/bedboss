@@ -19,6 +19,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   - Files whose listed species does not fit their genome name are left out: BEDbase has human and mouse references only, so statistics against the stored name would be meaningless. `blank` clears such statistics that were already saved, and `restore` puts them back.
 
 ## Changed:
+- R is no longer needed. Full (non-lite) uploads calculate their statistics with gtars, the same way as `bedboss fill-stats`, and save the numbers behind the plots. GC content, TSS distance and genomic partitions need the reference files made by `bedboss fill-stats prep`: give the folder with `--references` or in `BEDBOSS_REFERENCES`. Without it they are left out, and `bedboss fill-stats` can add them later.
+- A full upload compares a file with the genome that bedboss chooses for it, not with the one that was submitted.
+- `bedboss run-stats` writes `<bed file>.stats.json` and no longer starts a pipeline.
 - `bedboss snapshot new` now needs a reachable Qdrant server (`qdrant:` in the bedbase config). If Qdrant fails, or more than `--fail-threshold` of the indexed files have no vector, nothing is published.
 - `bedboss download-umap` needs the new `umap` extra (`pip install 'bedboss[umap]'`). `umap-learn` used to come with bbconf, which makes it optional in 0.19.0. The extra installs `bbconf[umap]`, so the saved UMAP model uses the same `pynndescent` that bbconf loads it with.
 - Bi-vector search is off by default from bbconf 0.19.0, so the bi-vector option of `scripts/eval/evaluation.py` and `scripts/qdrant/upload_bivec/` need `qdrant.text_collection` in the bedbase config.
@@ -28,6 +31,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `scripts/qdrant/upload_bivec/text_bivec.py` uploads through `qdrant_client`; the attribute it used no longer exists.
 
 ## Removed:
+- The R scripts, the R service, `bedboss install-requirements`, the plot pictures of BED files, and the options that only R used: `--ensdb`, `--open-signal-matrix`, `--just-db-commit`, and `--heavy` and `--bedset-heavy` for BED sets. The open chromatin plot has no replacement. `refgenie` is no longer a dependency.
 - The `Dockerfile` and the "Run BEDboss in Docker" guide. They served the weekly AWS Fargate job, which was turned off.
 
 # [0.14.0] - 2026-11-12

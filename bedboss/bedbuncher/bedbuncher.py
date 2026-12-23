@@ -1,93 +1,13 @@
-import json
 import logging
-import os
-import subprocess
 
 import pephubclient
 import peprs
 from bbconf import BedBaseAgent
-from bbconf.models.base_models import FileModel
-from bbconf.models.bedset_models import BedSetPlots
-from geniml.bbclient import BBClient
-from geniml.io import BedSet
 from pephubclient.helpers import is_registry_path
 
 from bedboss.exceptions import BedBossException
 
 _LOGGER = logging.getLogger("bedboss")
-
-
-def create_bed_list_file(bedset: BedSet, file_path: str) -> None:
-    """
-    Create a file with bed_set_list (later this file is used in R script).
-
-    Args:
-        bedset: Bed_set object.
-        file_path: Path to the file.
-    """
-    list_of_samples = [sample.path for sample in bedset]
-
-    with open(file_path, "w") as f:
-        for sample in list_of_samples:
-            f.write(sample + "\n")
-
-    return None
-
-
-def create_plots(
-    bedset: list[str],
-    output_folder: str,
-) -> dict:
-    """
-    Create plots for a bedset (commonality region plot).
-
-    Args:
-        bedset: List of bedfiles ids.
-        output_folder: Path to the output folder.
-
-    Returns:
-        Dict with information about created plots.
-    """
-    bbclient_obj = BBClient()
-
-    bed_set_object = BedSet()
-    for bed_id in bedset:
-        bed_set_object.add(bbclient_obj.load_bed(bed_id))
-
-    bedset_md5sum = bed_set_object.identifier
-
-    # if output folder doesn't exist create it
-    if not os.path.exists(output_folder):
-        os.makedirs(output_folder)
-    bedset_list_path = os.path.join(output_folder, f"{bedset_md5sum}_bedset.txt")
-    create_bed_list_file(bed_set_object, bedset_list_path)
-    rscript_path = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "bedbuncher",
-        "tools",
-        "bedsetStat.R",
-    )
-    assert os.path.exists(rscript_path), FileNotFoundError(
-        f"'{rscript_path}' script not found"
-    )
-
-    json_file_path = os.path.join(output_folder, bedset_md5sum + ".json")
-    command = (
-        f"Rscript {rscript_path} --outputfolder={output_folder} "
-        f"--bedfilelist={bedset_list_path} --id={bedset_md5sum} "
-        f"--json={json_file_path}"
-    )
-
-    subprocess.run(command, shell=True)
-
-    with open(json_file_path, "r", encoding="utf-8") as f:
-        bedset_summary_info = json.loads(f.read())
-
-    os.remove(bedset_list_path)
-    os.remove(json_file_path)
-
-    _LOGGER.info("Plots were created successfully and mediated files were removed")
-    return bedset_summary_info["plots"][0]
 
 
 def run_bedbuncher(
@@ -98,7 +18,6 @@ def run_bedbuncher(
     name: str = None,
     description: str = None,
     annotation: dict = None,
-    heavy: bool = False,
     upload_s3: bool = False,
     no_fail: bool = False,
     force_overwrite: bool = False,
@@ -115,8 +34,6 @@ def run_bedbuncher(
         name: Name of the bedset.
         description: Bedset description.
         annotation: Bedset annotation (author, source, summary, etc.).
-        heavy: Whether to use heavy processing (add all columns to the database).
-            If False, R-script won't be executed, only basic statistics will be calculated.
         upload_s3: Whether to upload files to s3.
         no_fail: Whether to raise an error if bedset was not added to the database.
         force_overwrite: Whether to overwrite the record in the database.
@@ -134,22 +51,6 @@ def run_bedbuncher(
             "bedset_name was not provided correctly. Please provide it in pep name or as argument"
         )
 
-    output_folder = os.path.join(
-        output_folder,
-        "bedsets",
-    )
-
-    if heavy:
-        _LOGGER.info("Heavy processing is True. Calculating plots...")
-        plot_value = create_plots(
-            bedset=bed_set,
-            output_folder=output_folder,
-        )
-        plots = BedSetPlots(region_commonality=FileModel(**plot_value))
-    else:
-        _LOGGER.info("Heavy processing is False. Plots won't be calculated")
-        plots = None
-
     bbagent.bedset.create(
         identifier=record_id,
         name=name,
@@ -157,7 +58,7 @@ def run_bedbuncher(
         statistics=True,
         description=description,
         upload_s3=upload_s3,
-        plots=plots.model_dump(exclude_none=True, exclude_unset=True) if plots else {},
+        plots={},
         local_path=output_folder,
         no_fail=no_fail,
         overwrite=force_overwrite,
@@ -171,7 +72,6 @@ def run_bedbuncher_form_pep(
     bedset_pep: str | peprs.Project,
     output_folder: str,
     bedset_name: str = None,
-    heavy: bool = False,
     upload_s3: bool = False,
     no_fail: bool = False,
     force_overwrite: bool = False,
@@ -184,8 +84,6 @@ def run_bedbuncher_form_pep(
         bedset_pep: Path to the pep file or pephub registry path.
         output_folder: Path to the output folder.
         bedset_name: Name of the bedset.
-        heavy: Whether to use heavy processing (add all columns to the database).
-            If False, R-script won't be executed, only basic statistics will be calculated.
         upload_s3: Whether to upload files to s3.
         no_fail: Whether to raise an error if bedset was not added to the database.
         force_overwrite: Whether to overwrite the record in the database.
@@ -217,7 +115,6 @@ def run_bedbuncher_form_pep(
         output_folder=output_folder,
         name=bedset_name or pep_of_bed.name,
         description=pep_of_bed.description,
-        heavy=heavy,
         upload_s3=upload_s3,
         no_fail=no_fail,
         force_overwrite=force_overwrite,
@@ -238,7 +135,6 @@ def run_bedbuncher_form_pep(
 #         description="This is a description",
 #         upload_s3=True,
 #         no_fail=True,
-#         heavy=True,
 #     )
 
 # run_bedbuncher_form_pep(

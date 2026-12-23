@@ -34,7 +34,6 @@ dependencies = [
     # reprocess-all and friends load the text/region encoders at startup;
     # bbconf>=0.17 ships fastembed, sentence-transformers, geniml[ml] in [local]
     "bbconf[local]>=0.17.0",
-    "refgenie>=1.0.0a3",
     # make_bigbed passes a chrom-sizes dict to RegionSet.to_bigbed (gtars 0.12+)
     "gtars>=0.12.1",
     "pandas>=2.0.0",
