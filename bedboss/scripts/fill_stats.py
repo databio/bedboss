@@ -299,7 +299,9 @@ def list_files(
 
     counts = Counter()
     with engine.connect() as conn, open(output, "w", encoding="utf-8") as f:
-        rows = conn.execution_options(yield_per=10_000).execute(query)
+        # Not streamed: for a cursor, Postgres picks a plan that takes many minutes
+        # when only a few files are missing
+        rows = conn.execute(query)
         for bed_id, genome in rows:
             if bed_id in skip:
                 continue
