@@ -25,6 +25,7 @@ from bedboss.bedstat.bedstat import bedstat
 from bedboss.bedstat.r_service import RServiceManager
 from bedboss.const import MAX_FILE_SIZE_QC, PKG_NAME
 from bedboss.exceptions import BedBossException, QualityException
+from bedboss.genome_names import choose_genome
 from bedboss.models import (
     BedClassificationUpload,
     BedSetAnnotations,
@@ -86,6 +87,7 @@ def run_all(
     pm: pypiper.PipelineManager = None,
     r_service: RServiceManager = None,
     reference_genome_validator: ReferenceValidator = None,
+    species: str = None,
 ) -> str:
     """
     Run bedboss: bedmaker -> bedqc -> bedclassifier -> bedstat -> upload to s3, qdrant, and bedbase.
@@ -117,6 +119,7 @@ def run_all(
         pm: Pypiper object.
         r_service: RServiceManager object that will run R services.
         reference_genome_validator: ReferenceValidator object that will validate reference genome compatibility.
+        species: Species of the sample. If None, ``species_name`` in other_metadata is used.
 
     Returns:
         Bed digest string.
@@ -128,7 +131,8 @@ def run_all(
     else:
         raise BedBossException("Incorrect bedbase_config type. Exiting...")
 
-    genome = standardize_genome_name(genome)
+    species = species or (other_metadata or {}).get("species_name")
+    genome = standardize_genome_name(genome, species=species)
 
     _LOGGER.info(f"Input file = '{input_file}'")
     _LOGGER.info(f"Output folder = '{outfolder}'")
@@ -227,9 +231,16 @@ def run_all(
                 f"Predicted genome: {predicted_alias} (digest: {predicted_digest})"
             )
 
-    # Build the bigBed once, against the predicted digest (else the canonical
-    # digest of the user-declared alias).
-    bigbed_digest = predicted_digest or get_genome_digest(genome)
+    # Genome recorded in the classification. The prediction counts only if it was
+    # chosen: a rat file also fits the mouse chromosomes.
+    genome_alias = choose_genome(genome, species, predicted_alias)
+    if genome_alias == predicted_alias:
+        genome_digest = predicted_digest
+    else:
+        genome_digest = get_genome_digest(genome_alias)
+
+    # Build the bigBed once, against that digest.
+    bigbed_digest = genome_digest
     if bigbed_digest:
         bed_metadata.bigbed_file = make_bigbed_for_bed(
             bed=bed_metadata.bed_object,
@@ -239,12 +250,9 @@ def run_all(
             genome_models=reference_genome_validator.genome_models,
         )
     else:
-        _LOGGER.warning(f"No reference-genome digest for '{genome}'; skipping bigBed.")
-
-    # Genome recorded in the classification: predicted if available, else the
-    # canonical digest/alias of the user-declared genome.
-    genome_digest = predicted_digest or get_genome_digest(genome)
-    genome_alias = predicted_alias or genome
+        _LOGGER.warning(
+            f"No reference-genome digest for '{genome_alias}'; skipping bigBed."
+        )
 
     stats = StatsUpload(**statistics_dict)
     plots = PlotsUpload(**statistics_dict)
@@ -601,6 +609,9 @@ def reprocess_all(
                 input_type="bed",
                 outfolder=output_folder,
                 genome=bed_annot.genome_alias,
+                species=bed_annot.annotation.species_name
+                if bed_annot.annotation
+                else None,
                 bedbase_config=bbagent,
                 name=bed_annot.name,
                 license_id=bed_annot.license_id,
@@ -706,6 +717,7 @@ def reprocess_one(
         input_type="bed",
         outfolder=output_folder,
         genome=bed_annot.genome_alias,
+        species=bed_annot.annotation.species_name if bed_annot.annotation else None,
         bedbase_config=bbagent,
         name=bed_annot.name,
         license_id=bed_annot.license_id,

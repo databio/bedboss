@@ -690,7 +690,8 @@ def _upload_gse(
         # main processing block below.
         if genome:
             standardized_sample_genome = standardize_genome_name(
-                required_metadata.ref_genome
+                required_metadata.ref_genome,
+                species=required_metadata.pep.species_name,
             )
             if standardized_sample_genome != genome:
                 _LOGGER.info(
@@ -770,6 +771,7 @@ def _upload_gse(
                 required_metadata.ref_genome,
                 file_abs_path,
                 reference_validator=reference_validator,
+                species=required_metadata.pep.species_name,
             )
             if original_genome != required_metadata.ref_genome:
                 _LOGGER.info(

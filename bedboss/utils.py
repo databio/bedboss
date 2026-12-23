@@ -2,7 +2,6 @@ import glob
 import gzip
 import logging
 import os
-import re
 import time
 import urllib.request
 from functools import wraps
@@ -21,9 +20,9 @@ from bedboss.const import (
     CANONICAL_GENOME_DIGESTS,
     MAX_FILE_SIZE_QC,
     MIN_REGION_WIDTH,
-    UNDEFINED_REFERENCE_GENOME,
 )
 from bedboss.exceptions import BedBossException, QualityException
+from bedboss.genome_names import choose_genome
 from bedboss.refgenome_validator.main import ReferenceValidator
 
 _LOGGER = logging.getLogger("bedboss")
@@ -33,55 +32,26 @@ def standardize_genome_name(
     input_genome: str,
     bedfile: str | RegionSet = None,
     reference_validator: ReferenceValidator = None,
+    species: str = None,
 ) -> str:
     """
-    Standardize user provided genome.
+    Standardize user provided genome. ``choose_genome`` has the rules.
 
     Args:
         input_genome: User provided genome to standardize.
-        bedfile: Path to bed file.
+        bedfile: Path to bed file. If given, it is compared with the references.
         reference_validator: ReferenceValidator object, if None a new one will be created.
+        species: Species of the sample, if known.
 
     Returns:
         Standardized genome name.
     """
-
+    predicted_genome = None
     if bedfile:
         if not reference_validator:
             reference_validator = ReferenceValidator()
         predicted_genome = reference_validator.predict(bedfile)[0]
-        if predicted_genome:
-            return predicted_genome
-
-    if not isinstance(input_genome, str):
-        input_genome = ""
-    input_genome = input_genome.strip().lower()
-
-    # Known assembly aliases -> standardized genome name.
-    # TODO: we have to add more genome options and preprocessing of the string
-    genome_aliases = {
-        "hg38": "hg38",
-        "grch38": "hg38",
-        "hg19": "hg19",
-        "grch37": "hg19",
-        "mm10": "mm10",
-        "grcm38": "mm10",
-        "mm9": "mm9",
-        "grcm37": "mm9",
-    }
-
-    if input_genome in genome_aliases:
-        return genome_aliases[input_genome]
-
-    # GEO often reports decorated strings such as 'mm10 (GRCm38)' or
-    # 'Mus musculus mm10'. Tokenize and look for a known alias among the parts.
-    for token in re.split(r"[\s()]+", input_genome):
-        if token in genome_aliases:
-            return genome_aliases[token]
-
-    if len(input_genome) > 10:
-        return input_genome
-    return UNDEFINED_REFERENCE_GENOME
+    return choose_genome(input_genome, species, predicted_genome)
 
 
 def download_file(url: str, path: str, no_fail: bool = False) -> None:

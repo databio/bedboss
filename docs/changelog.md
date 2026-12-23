@@ -42,6 +42,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `bedms` is now an optional extra: `pip install "bedboss[standardize]"`. It is imported only when a PEP is standardized, so a base install has no torch from bedMS.
 - `matplotlib` and `seaborn` (used by bedstat) are now listed as dependencies; they used to arrive through `bbconf` -> `geniml[ml]`.
 - Requires `bbconf>=0.17.0`. Embeddings can come from servers set in the config's new `embedding_server:` block; models are still named in `path:`. `save_example_bedbase_config` writes both blocks. In-process models need `bbconf[local]`.
+- The genome name of a file comes from one function, `bedboss.genome_names.choose_genome`, which uses the submitted name, the species and the reference fit.
+  - Common assemblies of other species keep their name (`tair10`, `rn6`, `susscr11`). They used to become `undefined`.
+  - If a submission names several genomes, the species of the sample picks one. The first human or mouse name used to win.
+  - A file of another species no longer gets a human or mouse name because its chromosomes happen to fit.
+- Removed `scripts/update_genome_alias.sql`. It gave every file its closest human or mouse genome, however poor the fit, and overwrote the submitted names.
 - Short genome names that bedboss does not recognize are now stored as `undefined`. Names longer than 10 characters, such as genome digests, are kept as given.
 
 ## Fixed:
