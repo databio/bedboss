@@ -16,7 +16,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## Changed:
 - `bedboss snapshot new` now needs a reachable Qdrant server (`qdrant:` in the bedbase config). If Qdrant fails, or more than `--fail-threshold` of the indexed files have no vector, nothing is published.
-- `bedboss download-umap` needs the new `umap` extra (`pip install 'bedboss[umap]'`). `umap-learn` used to come with bbconf, which makes it optional in 0.19.0.
+- `bedboss download-umap` needs the new `umap` extra (`pip install 'bedboss[umap]'`). `umap-learn` used to come with bbconf, which makes it optional in 0.19.0. The extra installs `bbconf[umap]`, so the saved UMAP model uses the same `pynndescent` that bbconf loads it with.
 - Bi-vector search is off by default from bbconf 0.19.0, so the bi-vector option of `scripts/eval/evaluation.py` and `scripts/qdrant/upload_bivec/` need `qdrant.text_collection` in the bedbase config.
 
 ## Fixed:

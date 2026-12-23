@@ -63,9 +63,10 @@ include = ["bedboss"]
 
 [project.optional-dependencies]
 # bedboss download-umap (scripts/make_umap.py: UMAP, and PCA and t-SNE through
-# scikit-learn, which umap-learn brings); bbconf 0.19 no longer brings it
+# scikit-learn, which umap-learn brings). Through bbconf's umap extra, so the
+# model this saves uses the pynndescent version bbconf can load.
 umap = [
-    "umap-learn>=0.5.8",
+    "bbconf[umap]>=0.19.0",
 ]
 # PEP standardization with bedMS (--standardize-pep); pulls in torch
 standardize = [
