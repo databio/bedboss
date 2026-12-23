@@ -158,7 +158,8 @@ def choose_genome(
 
     # An assembly that is not in the list, or a digest. All have a digit, and a
     # longer text is a sentence about the methods.
-    submitted = submitted.strip().lower() if isinstance(submitted, str) else ""
+    submitted = submitted.lower() if isinstance(submitted, str) else ""
+    submitted = " ".join(submitted.split())  # GEO has no-break spaces
     if 10 < len(submitted) <= 40 and re.search(r"\d", submitted):
         if not re.search(TOOLS, submitted):
             return submitted

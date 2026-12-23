@@ -57,6 +57,7 @@ from bedboss.genome_names import choose_genome
         ("dmel r6.01", "Drosophila melanogaster", None, "dm6"),
         # Not in the list
         ("sollycm82_v1.0", "Solanum lycopersicum", None, "sollycm82_v1.0"),
+        ("osativa\xa0v.7 genome", "Oryza sativa", None, "osativa v.7 genome"),
         ("genome sources;", "Arabidopsis thaliana", None, "undefined"),
         (
             "bigwig files were generated using bamcoverage(v3.3.1); scores",
