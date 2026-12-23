@@ -245,27 +245,32 @@ def _write_results(folder, *bed_ids):
 
 def test_save_changes_only_empty_statistics(database, tmp_path):
     engine, add = database
-    add("empty", processed=True, distributions={"a": 1})
+    add("empty", processed=True, distributions={"a": 1}, mean_region_width=2.0)
+    add("no_count", number_of_regions=None, mean_region_width=None)
     add("not_calculated")
     add("complete", gc_content=0.5, exon_frequency=1)
     add("other_count", number_of_regions=6)
     results = tmp_path / "out"
-    _write_results(results, "empty", "complete", "other_count", "not_in_database")
+    _write_results(
+        results, "empty", "no_count", "complete", "other_count", "not_in_database"
+    )
     before = _dump(engine)
 
     fill_stats.save(engine, results, dry_run=True)
     assert _dump(engine) == before
 
     counts = fill_stats.save(engine, results)
-    assert counts["(written)"] == 1
+    assert counts["(written)"] == 2
     after = _dump(engine)
     expected = {column: 3 for column in gtars_stats.STAT_COLUMNS}
     expected |= {"gc_content": 0.1235, "exon_percentage": 0.3333}
     expected |= {"median_tss_dist": 1234.5}
+    expected |= {"number_of_regions": 5, "mean_region_width": 10.0}
     before["bed_stats", "empty"] |= expected
+    before["bed_stats", "no_count"] |= expected
     assert after == before
     (saved,) = results.glob("saved-*.txt")
-    assert saved.read_text() == "empty\n"
+    assert saved.read_text() == "empty\nno_count\n"
 
     assert fill_stats.save(engine, results)["(written)"] == 0
     assert _dump(engine) == after

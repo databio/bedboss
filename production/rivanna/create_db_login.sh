@@ -6,7 +6,7 @@
 #
 # 1. Generates a password and stores it in pass (PASS_ENTRY below).
 # 2. Creates the role bedbase_stats. It can read three tables and change only
-#    the 16 statistics columns that `bedboss fill-stats` writes.
+#    the 18 statistics columns that `bedboss fill-stats` writes.
 # 3. Logs in as the new role to check its rights.
 # 4. Writes ~/.mobot-bedbase.env on Rivanna, readable only by its owner.
 #
@@ -76,7 +76,7 @@ GRANT CONNECT ON DATABASE bedbase TO bedbase_stats;
 GRANT USAGE ON SCHEMA public TO bedbase_stats;
 -- bbconf reads bed_metadata when it starts
 GRANT SELECT ON bed, bed_metadata, bed_stats TO bedbase_stats;
-GRANT UPDATE (gc_content, median_tss_dist, exon_frequency, exon_percentage,
+GRANT UPDATE (number_of_regions, mean_region_width, gc_content, median_tss_dist, exon_frequency, exon_percentage,
   intron_frequency, intron_percentage, promoterprox_frequency, promoterprox_percentage,
   promotercore_frequency, promotercore_percentage, intergenic_frequency,
   intergenic_percentage, fiveutr_frequency, fiveutr_percentage, threeutr_frequency,
@@ -93,7 +93,7 @@ rights="$(
 SELECT has_table_privilege('bed', 'SELECT')
   AND has_table_privilege('bed_metadata', 'SELECT')
   AND has_table_privilege('bed_stats', 'SELECT')
-  AND (SELECT count(*) = 16 FROM pg_attribute
+  AND (SELECT count(*) = 18 FROM pg_attribute
        WHERE attrelid = 'bed_stats'::regclass AND attnum > 0 AND NOT attisdropped
          AND has_column_privilege(attrelid, attnum, 'UPDATE'))
   AND NOT has_any_column_privilege('bed', 'INSERT, UPDATE')

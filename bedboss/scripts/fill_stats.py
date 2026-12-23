@@ -357,7 +357,7 @@ def save(
     """
     Write the results of ``run`` to the bed_stats table.
 
-    Only STAT_COLUMNS are written, always all of them together, so that no row
+    Only SAVED_COLUMNS are written, always all of them together, so that no row
     mixes numbers from two methods. The ids that were changed are written to
     ``saved-<time>.txt`` in the results folder, for an undo.
 
@@ -373,16 +373,15 @@ def save(
     from bbconf.db_utils import BedStats
     from sqlalchemy import bindparam, select, update
 
-    from bedboss.bedstat.gtars_stats import STAT_COLUMNS
+    from bedboss.bedstat.gtars_stats import SAVED_COLUMNS
 
     table = BedStats.__table__
     stmt = (
         update(table)
         .where(table.c.id == bindparam("bed_id"))
-        .values({c: bindparam(f"new_{c}") for c in STAT_COLUMNS})
+        .values({c: bindparam(f"new_{c}") for c in SAVED_COLUMNS})
     )
-    stored_columns = [table.c[c] for c in ("id", "number_of_regions", *STAT_COLUMNS)]
-    stored_columns.append(table.c.mean_region_width)
+    stored_columns = [table.c[c] for c in ("id", *SAVED_COLUMNS)]
 
     calculated = {row["id"]: row for row in read_jsonl(results.glob("results-*.jsonl"))}
     writer = engine.execution_options(postgresql_readonly=False)
@@ -398,7 +397,7 @@ def save(
         to_write, mismatches = [], []
         for bed_id in ids:
             row = calculated[bed_id]
-            group = _save_group(row, stored.get(bed_id), STAT_COLUMNS)
+            group = _save_group(row, stored.get(bed_id), SAVED_COLUMNS)
             counts[group] += 1
             if group == "count differs":
                 mismatches.append(row)
@@ -423,7 +422,7 @@ def save(
             continue
         with writer.begin() as conn:
             changed = conn.execute(
-                stmt, [_database_values(row, STAT_COLUMNS) for row in to_write]
+                stmt, [_database_values(row, SAVED_COLUMNS) for row in to_write]
             ).rowcount
             if changed != len(to_write):  # the exception rolls the batch back
                 raise RuntimeError(f"{changed} rows changed, expected {len(to_write)}")
@@ -433,7 +432,7 @@ def save(
         counts["(written)"] += len(to_write)
         time.sleep(SAVE_PAUSE)
     for row in examples:
-        print(json.dumps(_database_values(row, STAT_COLUMNS)))
+        print(json.dumps(_database_values(row, SAVED_COLUMNS)))
     return counts
 
 
@@ -457,6 +456,8 @@ def _database_values(row: dict, columns: Iterable[str]) -> dict:
         value = row[column]
         if column == "gc_content" or column.endswith("_percentage"):
             value = round(value, 4)
+        elif column == "mean_region_width":
+            value = round(value, 2)  # as gtars does for uploads
         values[f"new_{column}"] = value
     return values
 

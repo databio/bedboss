@@ -78,6 +78,10 @@ STAT_COLUMNS = ("gc_content", "median_tss_dist") + tuple(
     for kind in ("frequency", "percentage")
 )
 
+# What `fill-stats save` writes. The count and the width are here because uploads
+# can store a wrong width, or neither.
+SAVED_COLUMNS = ("number_of_regions", "mean_region_width") + STAT_COLUMNS
+
 
 @dataclass
 class References:
