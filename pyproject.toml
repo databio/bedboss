@@ -40,7 +40,7 @@ dependencies = [
     "pyarrow>=15.0.0",
     "ubiquerg>=0.6.2",
     "pephubclient>=0.5.0",
-    # bedstat plots; these used to arrive through bbconf -> geniml[ml]
+    # figures of the UMAP scripts; these used to arrive through bbconf -> geniml[ml]
     "matplotlib>=3.5",
     "seaborn>=0.12",
 ]

@@ -3,7 +3,7 @@
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format.
 
 
-# [0.15.0] - Unreleased
+# [0.15.0] - 2026-12-23
 ## Added:
 - `bedboss snapshot new` writes three more Parquet files: `stats`, `genomes` and `embeddings`.
   - `stats` has every scalar column of `bed_stats`, plus `tier1_genomes`, `tier2_genomes` and `tier3_genomes`: the reference genomes each file fits, best first.
