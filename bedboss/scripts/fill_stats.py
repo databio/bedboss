@@ -656,7 +656,7 @@ def _save_group(row: dict, stored: dict | None, columns: Iterable[str]) -> str:
         return "plot numbers too big"
     has_plots = _with_plots(row, stored) == stored["distributions"]
     if row["genome"] == NO_REFERENCE:
-        if stored["gc_content"] is not None:
+        if stored["gc_content"] is not None and stored["distributions"]:
             return "has better plot numbers"
         return "same" if has_plots else "add plot numbers"
     if stored["gc_content"] is None:

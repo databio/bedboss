@@ -444,16 +444,19 @@ def test_save_without_a_reference_never_replaces_better_numbers(database, tmp_pa
     engine, add = database
     add("pig", genome="mm10", species="Sus scrofa")
     add("human", gc_content=0.5, distributions={"gc_histogram": [1]})
+    # An old upload: GC content, but nothing for the plots
+    add("old", genome="hg18", gc_content=0.5)
     results = tmp_path / "out"
     results.mkdir()
     plots = {"distributions": {"sequences": 1}}
     with open(results / "results-a.jsonl", "w") as f:
-        for bed_id in ("pig", "human"):
+        for bed_id in ("pig", "human", "old"):
             row = {"id": bed_id, "genome": "-", "number_of_regions": 5}
             row |= {"mean_region_width": 10.0, "plots": plots}
             f.write(json.dumps(row) + "\n")
     expected = _dump(engine)
     expected["bed_stats", "pig"]["distributions"] = plots
+    expected["bed_stats", "old"]["distributions"] = plots
     fill_stats.save(engine, results, replace=True)
     assert _dump(engine) == expected
 
