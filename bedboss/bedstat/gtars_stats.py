@@ -41,7 +41,7 @@ from gtars.models import (
     TssIndex,
 )
 
-from bedboss.bedqc import refuse_swapped_regions
+from bedboss.bedqc import refuse_impossible_regions
 from bedboss.bedstat.plot_numbers import plot_numbers
 
 # Upstream of the TSS. The same sizes as the old R statistics
@@ -166,13 +166,13 @@ def calculate_stats(bed_path: str | Path, refs: References | None) -> dict:
         column in STAT_COLUMNS.
 
     Raises:
-        QualityException: If a region starts after its end.
+        QualityException: If a region starts after its end or is impossibly wide.
     """
     regions = RegionSet(str(bed_path))
     total = len(regions)
     if total == 0:
         raise ValueError("the file has no regions")
-    refuse_swapped_regions(regions)
+    refuse_impossible_regions(regions)
     if refs is None:
         return {
             "number_of_regions": total,

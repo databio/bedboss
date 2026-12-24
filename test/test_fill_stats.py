@@ -199,7 +199,7 @@ def test_plot_numbers_count_every_region(references, tmp_path):
     }
 
 
-def test_files_with_swapped_regions_are_refused(references, tmp_path, monkeypatch):
+def test_files_with_impossible_regions_are_refused(references, tmp_path, monkeypatch):
     lines = ["chr1\t100\t150", "chr1\t420\t300", "chr2\t50\t90"]
     swapped = tmp_path / "swapped.bed"
     swapped.write_text("\n".join(lines) + "\n")
@@ -214,6 +214,9 @@ def test_files_with_swapped_regions_are_refused(references, tmp_path, monkeypatc
     arguments = {"input_type": "bed", "genome": "hg38"}
     arguments |= {"output_path": str(tmp_path / "out")}
     with pytest.raises(QualityException, match=message):
+        bedmaker.make_all(input_file=str(swapped), **arguments)
+    swapped.write_text("chr1\t100\t150\nchr1\t5\t1000000006\n")
+    with pytest.raises(QualityException, match="1,000,000,001 bp wide"):
         bedmaker.make_all(input_file=str(swapped), **arguments)
     # A region of 0 bp is allowed
     swapped.write_text("\n".join([lines[0], "chr1\t420\t420", lines[2]]) + "\n")

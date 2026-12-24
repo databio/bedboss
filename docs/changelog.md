@@ -22,7 +22,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## Changed:
 - R is no longer needed. Full (non-lite) uploads calculate their statistics with gtars, the same way as `bedboss fill-stats`, and save the numbers behind the plots. GC content, TSS distance and genomic partitions need the reference files made by `bedboss fill-stats prep`: give the folder with `--references` or in `BEDBOSS_REFERENCES`. Without it they are left out, and `bedboss fill-stats` can add them later.
 - A full upload compares a file with the genome that bedboss chooses for it, not with the one that was submitted.
-- The quality control of uploads refuses a BED file that has a region whose start is after its end, and `bedboss fill-stats` reports it as failed. Such a region counted as about 4.3 billion bp wide, which made the statistics and plots of the whole file wrong.
+- The quality control of uploads refuses a BED file that has a region whose start is after its end, or a region wider than 1 billion bp, and `bedboss fill-stats` reports it as failed. One such region makes the statistics and plots of the whole file wrong.
 - `bedboss run-stats` writes `<bed file>.stats.json` and no longer starts a pipeline.
 - `bedboss snapshot new` now needs a reachable Qdrant server (`qdrant:` in the bedbase config). If Qdrant fails, or more than `--fail-threshold` of the indexed files have no vector, nothing is published.
 - `bedboss download-umap` needs the new `umap` extra (`pip install 'bedboss[umap]'`). `umap-learn` used to come with bbconf, which makes it optional in 0.19.0. The extra installs `bbconf[umap]`, so the saved UMAP model uses the same `pynndescent` that bbconf loads it with.
