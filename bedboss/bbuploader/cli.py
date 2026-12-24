@@ -2,6 +2,8 @@ from importlib.metadata import version as _pkg_version
 
 import typer
 
+from bedboss.typer_options import REFERENCES_OPTION
+
 __version__ = _pkg_version("bedboss")
 
 app_bbuploader = typer.Typer(
@@ -73,6 +75,7 @@ def upload_all(
     lite: bool = typer.Option(
         False, help="Run the pipeline in lite mode. [Default: False]"
     ),
+    references: str = REFERENCES_OPTION,
 ):
     from .main import upload_all as upload_all_function
 
@@ -98,6 +101,7 @@ def upload_all(
         overwrite_bedset=overwrite_bedset,
         overwrite_downloads=overwrite_downloads,
         lite=lite,
+        references=references,
     )
 
 
@@ -149,6 +153,7 @@ def upload_gse(
     lite: bool = typer.Option(
         False, help="Run the pipeline in lite mode. [Default: False]"
     ),
+    references: str = REFERENCES_OPTION,
 ):
     from .main import upload_gse as upload_gse_function
 
@@ -170,6 +175,7 @@ def upload_gse(
         overwrite_bedset=overwrite_bedset,
         overwrite_downloads=overwrite_downloads,
         lite=lite,
+        references=references,
     )
 
 

@@ -3,6 +3,39 @@
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format.
 
 
+# [0.15.0] - 2026-12-23
+## Added:
+- `bedboss snapshot new` writes three more Parquet files: `stats`, `genomes` and `embeddings`.
+  - `stats` has every scalar column of `bed_stats`, plus `tier1_genomes`, `tier2_genomes` and `tier3_genomes`: the reference genomes each file fits, best first.
+  - `genomes` gives the name and digest of each genome that files were compared with.
+  - `embeddings` has the region2vec vectors of the files marked `file_indexed`. The file records its `model` and `dimension`, and the manifest also counts the files that have no embedding.
+- `bedboss snapshot new` logs each table's size, query plan, and count and scan times.
+- `bedboss fill-stats` fills in missing statistics (GC content, TSS distance, genomic partitions) with gtars, without R. `prep` builds the reference files, `list` finds the files, `run` calculates, `save` writes to the database, and `nightly` does all of it for the newest files.
+  - Chromosome names are matched by sequence, so a file that says `1` or `NC_000001.11` works the same as one that says `chr1`.
+  - Promoter sizes are those of the old R statistics: 100 bp (core) and 2,000 bp (proximal).
+  - `save` also writes the region count and mean width, because uploads could store a wrong width, or neither.
+  - `save` also writes the numbers behind the plots of a file (a few KB) to `distributions` in `bed_stats`, so the website can draw them without the BED file: region widths, distances between neighbors, positions on the chromosomes, and for human and mouse files the distance to the nearest gene start, observed and expected genomic partitions, and GC content. The format is that of the compressed distributions in #153.
+  - Files without a reference genome in BEDbase get the plot numbers that do not need one.
+  - `save` leaves out files whose plot numbers are larger than 100,000 characters (normal is under 30,000), because one huge row can stop the database from answering the website.
+  - Files whose listed species does not fit their genome name are left out: BEDbase has human and mouse references only, so statistics against the stored name would be meaningless. `blank` clears such statistics that were already saved, and `restore` puts them back.
+
+## Changed:
+- R is no longer needed. Full (non-lite) uploads calculate their statistics with gtars, the same way as `bedboss fill-stats`, and save the numbers behind the plots. GC content, TSS distance and genomic partitions need the reference files made by `bedboss fill-stats prep`: give the folder with `--references` or in `BEDBOSS_REFERENCES`. Without it they are left out, and `bedboss fill-stats` can add them later.
+- A full upload compares a file with the genome that bedboss chooses for it, not with the one that was submitted.
+- The quality control of uploads refuses a BED file that has a region whose start is after its end, or a region wider than 1 billion bp, and `bedboss fill-stats` reports it as failed. One such region makes the statistics and plots of the whole file wrong.
+- `bedboss run-stats` writes `<bed file>.stats.json` and no longer starts a pipeline.
+- `bedboss snapshot new` now needs a reachable Qdrant server (`qdrant:` in the bedbase config). If Qdrant fails, or more than `--fail-threshold` of the indexed files have no vector, nothing is published.
+- `bedboss download-umap` needs the new `umap` extra (`pip install 'bedboss[umap]'`). `umap-learn` used to come with bbconf, which makes it optional in 0.19.0. The extra installs `bbconf[umap]`, so the saved UMAP model uses the same `pynndescent` that bbconf loads it with.
+- Bi-vector search is off by default from bbconf 0.19.0, so the bi-vector option of `scripts/eval/evaluation.py` and `scripts/qdrant/upload_bivec/` need `qdrant.text_collection` in the bedbase config.
+
+## Fixed:
+- `scripts/eval/evaluation.py`: the semantic option calls `hybrid_search`; it called `semantic_search`, which bbconf renamed.
+- `scripts/qdrant/upload_bivec/text_bivec.py` uploads through `qdrant_client`; the attribute it used no longer exists.
+
+## Removed:
+- The R scripts, the R service, `bedboss install-requirements`, the plot pictures of BED files, and the options that only R used: `--ensdb`, `--open-signal-matrix`, `--just-db-commit`, and `--heavy` and `--bedset-heavy` for BED sets. The open chromatin plot has no replacement. `refgenie` is no longer a dependency.
+- The `Dockerfile` and the "Run BEDboss in Docker" guide. They served the weekly AWS Fargate job, which was turned off.
+
 # [0.14.0] - 2026-11-12
 ## Changed:
 - Reference genomes are now sourced from a single canonical registry (`hg38`, `hg19`, `mm10`, one seqcol digest each). bigBed generation reuses the chrom sizes already loaded by the reference-genome validator (passed directly to `RegionSet.to_bigbed` as a dict — no temporary chrom.sizes file) instead of looking them up through `refgenconf`.
@@ -16,6 +49,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `bedms` is now an optional extra: `pip install "bedboss[standardize]"`. It is imported only when a PEP is standardized, so a base install has no torch from bedMS.
 - `matplotlib` and `seaborn` (used by bedstat) are now listed as dependencies; they used to arrive through `bbconf` -> `geniml[ml]`.
 - Requires `bbconf>=0.17.0`. Embeddings can come from servers set in the config's new `embedding_server:` block; models are still named in `path:`. `save_example_bedbase_config` writes both blocks. In-process models need `bbconf[local]`.
+- The genome name of a file comes from one function, `bedboss.genome_names.choose_genome`, which uses the submitted name, the species and the reference fit.
+  - Common assemblies of other species keep their name (`tair10`, `rn6`, `susscr11`). They used to become `undefined`.
+  - If a submission names several genomes, the species of the sample picks one. The first human or mouse name used to win.
+  - A file of another species no longer gets a human or mouse name because its chromosomes happen to fit.
+- Removed `scripts/update_genome_alias.sql`. It gave every file its closest human or mouse genome, however poor the fit, and overwrote the submitted names.
 - Short genome names that bedboss does not recognize are now stored as `undefined`. Names longer than 10 characters, such as genome digests, are kept as given.
 
 ## Fixed:

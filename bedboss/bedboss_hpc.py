@@ -83,9 +83,7 @@ class BoolFlagSpec(BaseModel):
 # is rendered as ``--key value`` regardless of type.
 BOOL_FLAGS: dict[str, BoolFlagSpec] = {
     "create_bedset": BoolFlagSpec(on="--create-bedset", off="--no-create-bedset"),
-    "bedset_heavy": BoolFlagSpec(on="--bedset-heavy"),
     "check_qc": BoolFlagSpec(on="--check-qc", off="--no-check-qc"),
-    "just_db_commit": BoolFlagSpec(on="--just-db-commit"),
     "force_overwrite": BoolFlagSpec(on="--force-overwrite"),
     "update": BoolFlagSpec(on="--update"),
     "upload_qdrant": BoolFlagSpec(on="--upload-qdrant", off="--no-upload-qdrant"),
@@ -150,10 +148,8 @@ class RunPepArgs(BaseModel):
     outfolder: str
     bedbase_config: str
     create_bedset: bool = True
-    bedset_heavy: bool = False
     check_qc: bool = True
-    ensdb: Optional[str] = None
-    just_db_commit: bool = False
+    references: Optional[str] = None
     force_overwrite: bool = False
     update: bool = False
     upload_qdrant: bool = True

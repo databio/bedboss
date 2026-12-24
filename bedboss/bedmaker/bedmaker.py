@@ -19,6 +19,7 @@ from bedboss.bedmaker.const import (
 )
 from bedboss.bedmaker.models import BedMakerOutput, InputTypes
 from bedboss.bedmaker.utils import write_chrom_sizes_file
+from bedboss.bedqc import refuse_impossible_regions
 from bedboss.const import MAX_FILE_SIZE, MAX_REGION_NUMBER, MIN_REGION_WIDTH
 from bedboss.exceptions import BedBossException, QualityException, RequirementsException
 from bedboss.refgenome_validator.genome_model import GenomeModel
@@ -363,6 +364,8 @@ def make_all(
                 raise QualityException(
                     f"File size is larger than {MAX_FILE_SIZE} bytes. File size= {file_size} bytes."
                 )
+
+            refuse_impossible_regions(bed_obj)
 
             mean_region_width = bed_obj.mean_region_width()
             if mean_region_width < MIN_REGION_WIDTH:

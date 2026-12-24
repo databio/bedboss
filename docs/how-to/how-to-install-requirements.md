@@ -1,11 +1,14 @@
-# How to install R dependencies
+# How to install dependencies
 
-Before running any of the pipelines, you need to install the required R dependencies.
+R is not needed. All statistics are calculated with gtars, which is installed together with bedboss.
 
-To do so, you can run the following command:
+GC content, TSS distance and genomic partitions need reference files of the genome. Build them once per genome:
+
 ```bash
-bedboss install-requirements
+bedboss fill-stats prep --help
 ```
+
+Then give the folder to the upload commands with `--references`, or set the environment variable `BEDBOSS_REFERENCES`. Without it, these statistics are left out.
 
 ## How to install genomic interval region conversion tools
 

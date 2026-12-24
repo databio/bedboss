@@ -76,24 +76,6 @@ class BedMetadata(BaseModel):
     )
 
 
-class BedStatCLIModel(BaseModel):
-    """
-    CLI model for bedstat
-    """
-
-    bedfile: str | pathlib.Path
-    genome: str
-    outfolder: str | pathlib.Path
-    bed_digest: str = None
-    bigbed: str | pathlib.Path = None
-    ensdb: str = None
-    open_signal_matrix: str = None
-    just_db_commit: bool = False
-    pm: pypiper.PipelineManager = None
-
-    model_config = ConfigDict(extra="ignore", arbitrary_types_allowed=True)
-
-
 class BedQCCLIModel(BaseModel):
     """
     CLI model for bedqc

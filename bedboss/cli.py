@@ -10,7 +10,9 @@ from pephubclient.helpers import MessageHandler as printm
 from bedboss.bbuploader.cli import app_bbuploader
 from bedboss.qdrant_index.qdrant_cli import qdrant_app
 from bedboss.scripts.analysis_files import files_app
+from bedboss.scripts.fill_stats import fill_stats_app
 from bedboss.scripts.snapshot import snapshot_app
+from bedboss.typer_options import REFERENCES_OPTION
 
 # commented and made new const here, because it speeds up help function,
 # from bbconf.const import DEFAULT_LICENSE
@@ -85,11 +87,7 @@ def run_all(
     narrowpeak: bool = typer.Option(False, help="Is the input file a narrowpeak file?"),
     check_qc: bool = typer.Option(True, help="Check the quality of the input file?"),
     chrom_sizes: str = typer.Option(None, help="Path to the chrom sizes file"),
-    open_signal_matrix: str = typer.Option(
-        None, help="Path to the open signal matrix file"
-    ),
-    ensdb: str = typer.Option(None, help="Path to the EnsDb database file"),
-    just_db_commit: bool = typer.Option(False, help="Just commit to the database?"),
+    references: str = REFERENCES_OPTION,
     force_overwrite: bool = typer.Option(
         False, help="Force overwrite the output files"
     ),
@@ -135,11 +133,9 @@ def run_all(
         narrowpeak=narrowpeak,
         check_qc=check_qc,
         chrom_sizes=chrom_sizes,
-        open_signal_matrix=open_signal_matrix,
-        ensdb=ensdb,
+        references=references,
         other_metadata=None,
         lite=lite,
-        just_db_commit=just_db_commit,
         force_overwrite=force_overwrite,
         update=update,
         upload_qdrant=upload_qdrant,
@@ -163,13 +159,9 @@ def run_pep(
         readable=True,
     ),
     create_bedset: bool = typer.Option(True, help="Create a new bedset"),
-    bedset_heavy: bool = typer.Option(
-        False, help="Run the heavy version of the bedbuncher pipeline"
-    ),
     bedset_id: str | None = typer.Option(None, help="Bedset ID"),
     check_qc: bool = typer.Option(True, help="Check the quality of the input file?"),
-    ensdb: str = typer.Option(None, help="Path to the EnsDb database file"),
-    just_db_commit: bool = typer.Option(False, help="Just commit to the database?"),
+    references: str = REFERENCES_OPTION,
     force_overwrite: bool = typer.Option(
         False, help="Force overwrite the output files"
     ),
@@ -210,10 +202,8 @@ def run_pep(
         pep=pep,
         bedset_id=bedset_id,
         create_bedset=create_bedset,
-        bedset_heavy=bedset_heavy,
         check_qc=check_qc,
-        ensdb=ensdb,
-        just_db_commit=just_db_commit,
+        references=references,
         force_overwrite=force_overwrite,
         update=update,
         license_id=license_id,
@@ -251,10 +241,8 @@ def run_pep_hpc(
         readable=True,
     ),
     create_bedset: bool = typer.Option(True, help="Create a new bedset"),
-    bedset_heavy: bool = typer.Option(False, help="Run heavy bedbuncher"),
     check_qc: bool = typer.Option(True, help="Check the quality of the input file?"),
-    ensdb: str = typer.Option(None, help="Path to the EnsDb database file"),
-    just_db_commit: bool = typer.Option(False, help="Just commit to the database?"),
+    references: str = REFERENCES_OPTION,
     force_overwrite: bool = typer.Option(
         False, help="Force overwrite the output files"
     ),
@@ -291,10 +279,8 @@ def run_pep_hpc(
         outfolder=outfolder,
         bedbase_config=bedbase_config,
         create_bedset=create_bedset,
-        bedset_heavy=bedset_heavy,
         check_qc=check_qc,
-        ensdb=ensdb,
-        just_db_commit=just_db_commit,
+        references=references,
         force_overwrite=force_overwrite,
         update=update,
         upload_qdrant=upload_qdrant,
@@ -350,6 +336,7 @@ def reprocess_all(
     outfolder: str = typer.Option(..., help="Path to the output folder"),
     limit: int = typer.Option(100, help="Limit the number of files to reprocess"),
     lite: bool = typer.Option(False, help="Run the pipeline in lite mode."),
+    references: str = REFERENCES_OPTION,
     no_fail: bool = typer.Option(True, help="Do not fail on error"),
 ):
     from bedboss.bedboss import reprocess_all as reprocess_all_function
@@ -359,6 +346,7 @@ def reprocess_all(
         output_folder=outfolder,
         limit=limit,
         lite=lite,
+        references=references,
         no_fail=no_fail,
     )
 
@@ -375,6 +363,7 @@ def reprocess_one(
     outfolder: str = typer.Option(..., help="Path to the output folder"),
     identifier: str = typer.Option(..., help="Identifier of the bed file"),
     lite: bool = typer.Option(False, help="Run the pipeline in lite mode."),
+    references: str = REFERENCES_OPTION,
     # PipelineManager
     multi: bool = typer.Option(True, help="Run multiple samples"),
     recover: bool = typer.Option(True, help="Recover from previous run"),
@@ -387,6 +376,7 @@ def reprocess_one(
         output_folder=outfolder,
         identifier=identifier,
         lite=lite,
+        references=references,
         pm=create_pm(outfolder=outfolder, multi=multi, recover=recover, dirty=dirty),
     )
 
@@ -403,7 +393,6 @@ def reprocess_bedset(
     outfolder: str = typer.Option(..., help="Path to the output folder"),
     identifier: str = typer.Option(..., help="Bedset ID"),
     no_fail: bool = typer.Option(True, help="Do not fail on error"),
-    heavy: bool = typer.Option(False, help="Run the heavy version of the pipeline"),
 ):
     from bedboss.bedboss import reprocess_bedset as reprocess_bedset_function
 
@@ -412,7 +401,6 @@ def reprocess_bedset(
         output_folder=outfolder,
         identifier=identifier,
         no_fail=no_fail,
-        heavy=heavy,
     )
 
 
@@ -499,28 +487,19 @@ def run_stats(
         readable=True,
     ),
     genome: str = typer.Option(..., help="Genome name. Example: 'hg38'"),
-    outfolder: str = typer.Option(..., help="Path to the output folder"),
-    ensdb: str = typer.Option(None, help="Path to the EnsDb database file"),
-    open_signal_matrix: str = typer.Option(
-        None, help="Path to the open signal matrix file"
-    ),
-    just_db_commit: bool = typer.Option(False, help="Just commit to the database?"),
-    # PipelineManager
-    multi: bool = typer.Option(False, help="Run multiple samples"),
-    recover: bool = typer.Option(True, help="Recover from previous run"),
-    dirty: bool = typer.Option(False, help="Run without removing existing files"),
+    outfolder: str = typer.Option(..., help="Folder for `<bed file>.stats.json`"),
+    references: str = REFERENCES_OPTION,
 ):
+    import json
+
     from bedboss.bedstat.bedstat import bedstat
 
-    bedstat(
-        bedfile=bed_file,
-        genome=genome,
-        outfolder=outfolder,
-        ensdb=ensdb,
-        open_signal_matrix=open_signal_matrix,
-        just_db_commit=just_db_commit,
-        pm=create_pm(outfolder=outfolder, multi=multi, recover=recover, dirty=dirty),
-    )
+    stats = bedstat(bed_file, genome, references)
+    os.makedirs(outfolder, exist_ok=True)
+    output = os.path.join(outfolder, f"{os.path.basename(bed_file)}.stats.json")
+    with open(output, "w", encoding="utf-8") as f:
+        json.dump(stats, f, indent=2)
+    print(f"Statistics saved to {output}")
 
 
 @app.command(
@@ -577,7 +556,6 @@ def make_bedset(
         readable=True,
     ),
     bedset_name: str = typer.Option(..., help="Name of the bedset"),
-    heavy: bool = typer.Option(False, help="Run the heavy version of the pipeline"),
     force_overwrite: bool = typer.Option(
         False, help="Force overwrite the output files"
     ),
@@ -591,7 +569,6 @@ def make_bedset(
         bedset_pep=pep,
         output_folder=outfolder,
         bedset_name=bedset_name,
-        heavy=heavy,
         upload_s3=upload_s3,
         no_fail=no_fail,
         force_overwrite=force_overwrite,
@@ -793,7 +770,7 @@ def download_umap(
     ),
     method: str = typer.Option(
         "umap",
-        help="Dimensionality reduction method to use. Options: 'umap', 'pca', or 'tsne'. To use UMAP, 'umap-learn' package must be installed.",
+        help="Dimensionality reduction method to use. Options: 'umap', 'pca', or 'tsne'. Needs the umap extra: pip install 'bedboss[umap]'.",
     ),
     output_format: str = typer.Option(
         "parquet",
@@ -838,27 +815,12 @@ def update_umap_metadata(
     _update(bbconf=config, output_path=output_path, geometry=geometry)
 
 
-@app.command(help="Check installed R packages")
+@app.command(help="Check if the tools that bedboss needs are installed")
 def check_requirements():
     from bedboss.bedboss import requirements_check
 
     print("Checking pipelines requirements...")
     requirements_check()
-
-
-@app.command(help="Install R dependencies")
-def install_requirements():
-    import subprocess
-
-    r_path = os.path.abspath(
-        os.path.join(
-            os.path.dirname(os.path.realpath(__file__)), "scripts", "installRdeps.R"
-        )
-    )
-
-    subprocess.run(
-        ["Rscript", r_path],
-    )
 
 
 @app.command(help="Verify configuration file")
@@ -918,3 +880,4 @@ app.add_typer(app_bbuploader, name="geo")
 app.add_typer(qdrant_app, name="qdrant")
 app.add_typer(snapshot_app, name="snapshot")
 app.add_typer(files_app, name="files")
+app.add_typer(fill_stats_app, name="fill-stats")

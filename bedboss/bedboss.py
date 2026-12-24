@@ -22,9 +22,9 @@ __version__ = _pkg_version("bedboss")
 from bedboss.bedbuncher import run_bedbuncher
 from bedboss.bedmaker.bedmaker import make_all, make_bigbed_for_bed
 from bedboss.bedstat.bedstat import bedstat
-from bedboss.bedstat.r_service import RServiceManager
 from bedboss.const import MAX_FILE_SIZE_QC, PKG_NAME
 from bedboss.exceptions import BedBossException, QualityException
+from bedboss.genome_names import choose_genome
 from bedboss.models import (
     BedClassificationUpload,
     BedSetAnnotations,
@@ -70,10 +70,8 @@ def run_all(
     check_qc: bool = True,
     validate_reference: bool = True,
     chrom_sizes: str = None,
-    open_signal_matrix: str = None,
-    ensdb: str = None,
+    references: str = None,
     other_metadata: dict = None,
-    just_db_commit: bool = False,
     force_overwrite: bool = False,
     update: bool = False,
     upload_qdrant: bool = False,
@@ -84,8 +82,8 @@ def run_all(
     universe_method: str = None,
     universe_bedset: str = None,
     pm: pypiper.PipelineManager = None,
-    r_service: RServiceManager = None,
     reference_genome_validator: ReferenceValidator = None,
+    species: str = None,
 ) -> str:
     """
     Run bedboss: bedmaker -> bedqc -> bedclassifier -> bedstat -> upload to s3, qdrant, and bedbase.
@@ -102,10 +100,8 @@ def run_all(
         check_qc: Set True to run quality control during bedmaking. Default: True.
         validate_reference: Set True to run genome reference validator.
         chrom_sizes: A full path to the chrom.sizes required for the bedtobigbed conversion.
-        open_signal_matrix: A full path to the openSignalMatrix required for the tissue.
-        ensdb: A full path to the ensdb gtf file required for genomes not in GDdata.
+        references: Folder made by `bedboss fill-stats prep`, for the statistics that need the genome.
         other_metadata: A dict containing all attributes from the sample.
-        just_db_commit: Whether just to commit the JSON to the database. Default: False.
         force_overwrite: Force overwrite analysis. Default: False.
         update: Whether to update the record in the database. If True, overwrites 'force_overwrite'. Default: False.
         upload_qdrant: Whether to upload to qdrant. Default: False.
@@ -115,8 +111,8 @@ def run_all(
         universe_method: Method used to create the universe.
         universe_bedset: Bedset identifier for the universe.
         pm: Pypiper object.
-        r_service: RServiceManager object that will run R services.
         reference_genome_validator: ReferenceValidator object that will validate reference genome compatibility.
+        species: Species of the sample. If None, ``species_name`` in other_metadata is used.
 
     Returns:
         Bed digest string.
@@ -128,7 +124,8 @@ def run_all(
     else:
         raise BedBossException("Incorrect bedbase_config type. Exiting...")
 
-    genome = standardize_genome_name(genome)
+    species = species or (other_metadata or {}).get("species_name")
+    genome = standardize_genome_name(genome, species=species)
 
     _LOGGER.info(f"Input file = '{input_file}'")
     _LOGGER.info(f"Output folder = '{outfolder}'")
@@ -184,30 +181,6 @@ def run_all(
     if not update:
         other_metadata["original_file_name"] = os.path.basename(input_file)
 
-    if lite:
-        statistics_dict = {}
-        statistics_dict["number_of_regions"] = len(bed_metadata.bed_object)
-    else:
-        statistics_dict = bedstat(
-            bedfile=bed_metadata.bed_file,
-            outfolder=outfolder,
-            genome=genome,
-            ensdb=ensdb,
-            bed_digest=bed_metadata.bed_digest,
-            open_signal_matrix=open_signal_matrix,
-            just_db_commit=just_db_commit,
-            pm=pm,
-            r_service=r_service,
-        )
-
-    if "mean_region_width" not in statistics_dict:
-        statistics_dict["mean_region_width"] = (
-            bed_metadata.bed_object.mean_region_width()
-        )
-
-    statistics_dict["bed_compliance"] = bed_metadata.bed_compliance
-    statistics_dict["data_format"] = bed_metadata.data_format.value
-
     # Reference-genome validation runs exactly once per sample, here, on the
     # converted BED. Its predicted digest is what the bigBed is built against, so
     # the bigBed and the stored classification always agree.
@@ -227,9 +200,16 @@ def run_all(
                 f"Predicted genome: {predicted_alias} (digest: {predicted_digest})"
             )
 
-    # Build the bigBed once, against the predicted digest (else the canonical
-    # digest of the user-declared alias).
-    bigbed_digest = predicted_digest or get_genome_digest(genome)
+    # Genome recorded in the classification. The prediction counts only if it was
+    # chosen: a rat file also fits the mouse chromosomes.
+    genome_alias = choose_genome(genome, species, predicted_alias)
+    if genome_alias == predicted_alias:
+        genome_digest = predicted_digest
+    else:
+        genome_digest = get_genome_digest(genome_alias)
+
+    # Build the bigBed once, against that digest.
+    bigbed_digest = genome_digest
     if bigbed_digest:
         bed_metadata.bigbed_file = make_bigbed_for_bed(
             bed=bed_metadata.bed_object,
@@ -239,12 +219,20 @@ def run_all(
             genome_models=reference_genome_validator.genome_models,
         )
     else:
-        _LOGGER.warning(f"No reference-genome digest for '{genome}'; skipping bigBed.")
+        _LOGGER.warning(
+            f"No reference-genome digest for '{genome_alias}'; skipping bigBed."
+        )
 
-    # Genome recorded in the classification: predicted if available, else the
-    # canonical digest/alias of the user-declared genome.
-    genome_digest = predicted_digest or get_genome_digest(genome)
-    genome_alias = predicted_alias or genome
+    # After the genome is chosen, because it decides what the file is compared with
+    if lite:
+        statistics_dict = {
+            "number_of_regions": len(bed_metadata.bed_object),
+            "mean_region_width": bed_metadata.bed_object.mean_region_width(),
+        }
+    else:
+        statistics_dict = bedstat(bed_metadata.bed_file, genome_alias, references)
+    statistics_dict["bed_compliance"] = bed_metadata.bed_compliance
+    statistics_dict["data_format"] = bed_metadata.data_format.value
 
     stats = StatsUpload(**statistics_dict)
     plots = PlotsUpload(**statistics_dict)
@@ -341,10 +329,8 @@ def insert_pep(
     bedset_name: str = None,
     license_id: str = DEFAULT_LICENSE,
     create_bedset: bool = False,
-    bedset_heavy: bool = False,
     check_qc: bool = True,
-    ensdb: str = None,
-    just_db_commit: bool = False,
+    references: str = None,
     force_overwrite: bool = False,
     update: bool = False,
     upload_s3: bool = False,
@@ -368,10 +354,8 @@ def insert_pep(
         bedset_name: Bedset name.
         license_id: License identifier. Default: "DUO:0000042". Used for bedfiles where license is not provided in PEP file.
         create_bedset: Whether to create bedset.
-        bedset_heavy: Whether to use heavy processing (add all columns to the database).
         check_qc: Whether to run quality control during bedmaking.
-        ensdb: A full path to the ensdb gtf file required for genomes not in GDdata.
-        just_db_commit: Whether save only to the database (without saving locally).
+        references: Folder made by `bedboss fill-stats prep`, for the statistics that need the genome.
         force_overwrite: Whether to overwrite the existing record.
         update: Whether to update the record in the database. Overwrites force_overwrite. Default: False.
         upload_s3: Whether to upload to s3.
@@ -414,11 +398,6 @@ def insert_pep(
     if rerun:
         skipper.reinitialize()
 
-    if not lite:
-        r_service = RServiceManager()
-    else:
-        r_service = None
-
     reference_genome_validator = ReferenceValidator()
 
     for i, pep_sample in enumerate(pep.samples):
@@ -455,12 +434,10 @@ def insert_pep(
                 license_id=pep_sample.get("license_id") or license_id,
                 narrowpeak=is_narrow_peak,
                 chrom_sizes=pep_sample.get("chrom_sizes"),
-                open_signal_matrix=pep_sample.get("open_signal_matrix"),
                 other_metadata=pep_sample.to_dict(),
                 outfolder=output_folder,
                 check_qc=check_qc,
-                ensdb=ensdb,
-                just_db_commit=just_db_commit,
+                references=references,
                 force_overwrite=force_overwrite,
                 update=update,
                 upload_qdrant=upload_qdrant,
@@ -470,7 +447,6 @@ def insert_pep(
                 universe_bedset=pep_sample.get("universe_bedset"),
                 lite=lite,
                 pm=pm,
-                r_service=r_service,
                 reference_genome_validator=reference_genome_validator,
             )
 
@@ -491,7 +467,6 @@ def insert_pep(
             name=bedset_name or pep.name,
             output_folder=output_folder,
             description=pep.description,
-            heavy=bedset_heavy,
             upload_s3=upload_s3,
             no_fail=no_fail,
             force_overwrite=force_overwrite,
@@ -544,6 +519,7 @@ def reprocess_all(
     output_folder: str,
     limit: int = 10,
     lite: bool = False,
+    references: str = None,
     no_fail: bool = False,
     pm: pypiper.PipelineManager = None,
 ) -> None:
@@ -557,6 +533,7 @@ def reprocess_all(
         output_folder: Output folder of the pipeline.
         limit: Limit of the number of beds to process.
         lite: If true, run the pipeline in lite mode.
+        references: Folder made by `bedboss fill-stats prep`, for the statistics that need the genome.
         no_fail: Whether to raise an error if bedset was not added to the database.
         pm: Pypiper object.
     """
@@ -573,8 +550,6 @@ def reprocess_all(
         stop_pipeline = True
     else:
         stop_pipeline = False
-
-    r_service = RServiceManager()
 
     if isinstance(bedbase_config, str):
         bbagent = BedBaseAgent(config=bedbase_config)
@@ -601,16 +576,17 @@ def reprocess_all(
                 input_type="bed",
                 outfolder=output_folder,
                 genome=bed_annot.genome_alias,
+                species=bed_annot.annotation.species_name
+                if bed_annot.annotation
+                else None,
                 bedbase_config=bbagent,
                 name=bed_annot.name,
                 license_id=bed_annot.license_id,
                 check_qc=False,
                 validate_reference=True,
                 chrom_sizes=None,
-                open_signal_matrix=None,
-                ensdb=None,
+                references=references,
                 other_metadata=None,
-                just_db_commit=False,
                 update=True,
                 upload_qdrant=True,
                 upload_s3=True,
@@ -619,7 +595,6 @@ def reprocess_all(
                 universe_method=None,
                 universe_bedset=None,
                 pm=pm,
-                r_service=r_service,
             )
         except Exception as e:
             _LOGGER.error(f"Failed to process {bed_annot.name}. See {e}")
@@ -664,6 +639,7 @@ def reprocess_one(
     output_folder: str,
     identifier: str,
     lite: bool = False,
+    references: str = None,
     pm: pypiper.PipelineManager = None,
 ) -> None:
     """
@@ -673,6 +649,7 @@ def reprocess_one(
         bedbase_config: Bedbase configuration file path.
         output_folder: Output folder of the pipeline.
         identifier: Bed identifier.
+        references: Folder made by `bedboss fill-stats prep`, for the statistics that need the genome.
         pm: Pypiper object.
     """
 
@@ -706,16 +683,15 @@ def reprocess_one(
         input_type="bed",
         outfolder=output_folder,
         genome=bed_annot.genome_alias,
+        species=bed_annot.annotation.species_name if bed_annot.annotation else None,
         bedbase_config=bbagent,
         name=bed_annot.name,
         license_id=bed_annot.license_id,
         check_qc=False,
         validate_reference=True,
         chrom_sizes=None,
-        open_signal_matrix=None,
-        ensdb=None,
+        references=references,
         other_metadata=None,
-        just_db_commit=False,
         update=True,
         upload_qdrant=True,
         upload_s3=True,
@@ -738,7 +714,6 @@ def reprocess_bedset(
     output_folder: str,
     identifier: str,
     no_fail: bool = True,
-    heavy: bool = False,
 ):
     """
     Recalculate bedset from the bedbase.
@@ -748,7 +723,6 @@ def reprocess_bedset(
         output_folder: Output folder of the pipeline.
         identifier: Bedset identifier.
         no_fail: Whether to raise an error if bedset was not added to the database.
-        heavy: Whether to use heavy processing. Calculate plots for bedset.
     """
 
     if isinstance(bedbase_config, str):
@@ -767,8 +741,6 @@ def reprocess_bedset(
         name=bedset_annot.name,
         output_folder=output_folder,
         description=bedset_annot.description,
-        heavy=heavy,
-        upload_s3=heavy,
         no_fail=no_fail,
         force_overwrite=True,
         annotation={

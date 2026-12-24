@@ -1,18 +1,30 @@
 """
-Bulk metadata snapshot of the bedbase database, plus its ``bedboss snapshot``
-CLI sub-app.
+Bulk snapshot of the bedbase catalog, plus its ``bedboss snapshot`` CLI sub-app.
+
+A snapshot is six Parquet files and a JSON manifest:
+
+- ``metadata``, ``bedsets``, ``bedset_membership``, ``stats`` and ``genomes``
+  come from Postgres and share one database snapshot. ``stats`` also lists the
+  reference genomes that each BED file fits, by tier, best fit first;
+  ``genomes`` maps the names in those lists to genome digests.
+- ``embeddings`` (region2vec) comes from Qdrant. It is read just after the
+  Postgres snapshot closes, then limited to the ids that run's metadata file
+  marks ``file_indexed``.
 
 Two-phase flow with a clean bedboss/bbconf boundary:
 
 - **Phase 1 (bedboss, always runs).** Connect to the database *through bbconf*
   (``BedBaseAgent(...).config.db_engine.engine``) and do all the querying,
   streaming, and Parquet/manifest processing here. Whole tables of interest are
-  selected and joined (``bed`` LEFT JOIN ``bed_metadata``, plus ``bedsets`` and
-  ``bedfile_bedset_relation``); the export column set and the Parquet schema are
-  derived from the bbconf ORM models' columns, so they cannot drift. Rows are
-  streamed to zstd Parquet through server-side cursors and never fully
-  materialized in memory. Each file is gated against a pre-scan ``count`` taken
-  in the same ``REPEATABLE READ`` snapshot.
+  selected and joined (``bed`` LEFT JOIN ``bed_metadata``, plus ``bedsets``,
+  ``bedfile_bedset_relation`` and ``bed_stats``); the export column set and the
+  Parquet schema are derived from the bbconf ORM models' columns, so they cannot
+  drift. Rows are streamed to zstd Parquet through server-side cursors and never
+  fully materialized in memory. ``genome_ref_stats`` (~40 rows per BED file) is
+  read in the same way and grouped into tier lists here, not in Postgres. Each
+  scan is gated against a pre-scan ``count`` taken in the same
+  ``REPEATABLE READ`` snapshot. The embeddings are then scrolled out of Qdrant
+  and gated against the metadata file's ``file_indexed`` column.
 
 - **Phase 2 (bbconf, only with ``publish=True``).** After phase 1 succeeds, the
   built artifacts are handed to ``agent.snapshot.add(...)`` as
@@ -30,6 +42,7 @@ import datetime
 import hashlib
 import json
 import logging
+import time
 from pathlib import Path
 
 import typer
@@ -38,11 +51,19 @@ from bedboss.const import PKG_NAME
 
 _LOGGER = logging.getLogger(PKG_NAME)
 
-# Bump when the exported column set or types change in a breaking way.
+# Bump when the exported column set or types change in a breaking way. Adding a
+# new file does not change it.
 SCHEMA_VERSION = 1
 
 # Rows fetched per server-side cursor round trip / written per Parquet batch.
 DEFAULT_BATCH_SIZE = 20_000
+
+# genome_ref_stats has ~40 rows per BED file (~25 million in all), so it is
+# fetched in bigger batches, to make fewer round trips.
+GENOME_FIT_BATCH_SIZE = 200_000
+
+# One list column per tier in the stats file. Tier 4 (poor fit) is not exported.
+TIER_COLUMNS = ("tier1_genomes", "tier2_genomes", "tier3_genomes")
 
 
 # --------------------------------------------------------------------------- #
@@ -52,14 +73,16 @@ DEFAULT_BATCH_SIZE = 20_000
 snapshot_app = typer.Typer(
     pretty_exceptions_short=False,
     pretty_exceptions_show_locals=False,
-    help="Create and manage bulk metadata snapshots of the bedbase database.",
+    help="Create and manage bulk snapshots of the bedbase catalog.",
 )
 
 
 @snapshot_app.command(
     "new",
-    help="Build a new bulk metadata snapshot (Parquet exports + manifest), "
-    "optionally publishing it to S3 and the database.",
+    help="Build a new bulk snapshot: six Parquet files (metadata, bedsets, "
+    "bedset_membership, stats, genomes, embeddings) and a manifest, optionally "
+    "publishing it to S3 and the database. Embeddings are read from Qdrant, just "
+    "after the Postgres snapshot that the other files share.",
 )
 def snapshot_new(
     bedbase_config: str = typer.Option(
@@ -73,7 +96,9 @@ def snapshot_new(
         "exports", help="Local directory for the built artifacts"
     ),
     batch_size: int = typer.Option(
-        DEFAULT_BATCH_SIZE, help="Rows per server-side fetch / Parquet write batch"
+        DEFAULT_BATCH_SIZE,
+        help="Rows per server-side fetch / Parquet write batch "
+        "(the genome fit scan and embeddings use their own)",
     ),
     fail_threshold: float = typer.Option(
         0.01, help="Abort without publishing if this fraction of rows is missing"
@@ -248,6 +273,34 @@ def membership_plan() -> ColumnPlan:
     return ColumnPlan(list(BedFileBedSetRelation.__table__.columns))
 
 
+def stats_plan() -> ColumnPlan:
+    """Every scalar column of ``bed_stats``.
+
+    ``distributions`` (JSON) is left out: it is large, and selecting it would
+    make Postgres read its out-of-row storage.
+    """
+    from bbconf.db_utils import BedStats
+
+    return ColumnPlan([c for c in BedStats.__table__.columns if not _is_json(c)])
+
+
+def tier_scan_plan() -> ColumnPlan:
+    """The columns of ``genome_ref_stats`` that ``TierLists`` needs, unjoined."""
+    from bbconf.db_utils import GenomeRefStats
+
+    fit = GenomeRefStats.__table__.c
+    return ColumnPlan(
+        [
+            fit.bed_id,
+            fit.genome_digest,
+            fit.tier_ranking,
+            fit.xs,
+            fit.oobr,
+            fit.sequence_fit,
+        ]
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Pure helpers (no DB, no network).
 # --------------------------------------------------------------------------- #
@@ -314,7 +367,22 @@ def file_entry(path) -> dict:
     }
 
 
-def write_parquet_batches(path, schema, batch_iter) -> int:
+def file_record(path, file_type: str, record_count: int | None) -> dict:
+    """The record of a written file that the manifest and publishing use."""
+    entry = file_entry(path)
+    return {
+        "path": str(path),
+        "name": entry["name"],
+        "file_type": file_type,
+        "record_count": record_count,
+        "file_size": entry["bytes"],
+        "checksum": entry["sha256"],
+    }
+
+
+def write_parquet_batches(
+    path, schema, batch_iter, use_dictionary: bool = True
+) -> int:
     """
     Stream batches (lists of row tuples) into a zstd Parquet file.
 
@@ -324,7 +392,9 @@ def write_parquet_batches(path, schema, batch_iter) -> int:
     import pyarrow.parquet as pq
 
     rows_written = 0
-    writer = pq.ParquetWriter(str(path), schema, compression="zstd")
+    writer = pq.ParquetWriter(
+        str(path), schema, compression="zstd", use_dictionary=use_dictionary
+    )
     try:
         for batch in batch_iter:
             if not batch:
@@ -356,6 +426,173 @@ def count_rows(conn, plan: ColumnPlan) -> int:
     ).scalar_one()
 
 
+def log_scan_cost(conn, file_type: str, plan: ColumnPlan) -> None:
+    """Log the scanned table's heap size and the query plan (nothing is run)."""
+    from sqlalchemy import func, select
+
+    table = plan.count_from()
+    size = conn.execute(select(func.pg_relation_size(table.name))).scalar_one()
+    sql = str(plan.select().compile(dialect=conn.dialect))
+    explain = conn.exec_driver_sql(f"EXPLAIN {sql}").scalars().all()
+    _LOGGER.info(
+        f"{file_type}: {table.name} heap is {size / 1e6:.1f} MB; plan:\n"
+        + "\n".join(f"  {line}" for line in explain)
+    )
+
+
+class TierLists:
+    """
+    The reference genomes that each BED file fits, by tier, best fit first.
+
+    ``genome_ref_stats`` has ~25 million rows, and a file's rows can be anywhere
+    in the scan. So rows are kept as numpy columns (31 bytes each, not Python
+    tuples) and sorted once at the end.
+
+    The order is the one ``refgenome_validator`` ranks genomes by: ``xs``,
+    ``oobr``, ``sequence_fit``, all descending, null as 0. Ties go by name.
+    """
+
+    def __init__(self, genomes: list[tuple[str, str]]):
+        """``genomes`` is ``(name, digest)`` pairs sorted by name."""
+        self._pairs = genomes
+        self.names = [name for name, _ in genomes]
+        self._genome_code = {digest: i for i, (_, digest) in enumerate(genomes)}
+        self._bed_code: dict[str, int] = {}
+        self._batches: list[tuple] = []
+
+    def add(self, rows: list) -> None:
+        """Add a batch of rows, with the columns of ``tier_scan_plan``."""
+        import numpy as np
+
+        bed_ids, digests, tiers, *scores = zip(*rows)
+        codes = self._bed_code
+        bed = np.array([codes.setdefault(b, len(codes)) for b in bed_ids], np.int32)
+        genome = np.array([self._genome_code[d] for d in digests], np.int16)
+        tier = np.array(tiers, np.int8)
+        if tier.min() < 1 or tier.max() > 4:
+            raise RuntimeError("genome_ref_stats has a tier_ranking outside 1 to 4.")
+        # None becomes nan, then 0
+        scores = [np.nan_to_num(np.array(s, np.float64)) for s in scores]
+        self._batches.append((bed, genome, tier, *scores))
+
+    def finish(self) -> None:
+        """Sort the rows. Call once, after the last ``add``."""
+        import numpy as np
+
+        self._listed = np.zeros(len(self._bed_code), bool)
+        self.used_genomes: list[tuple[str, str]] = []
+        if not self._batches:
+            return
+        columns = list(zip(*self._batches))
+        self._batches = []
+        # concatenate and free one column at a time
+        bed, genome, tier, xs, oobr, sequence_fit = (
+            np.concatenate(columns.pop(0)) for _ in range(6)
+        )
+        self.used_genomes = [self._pairs[g] for g in np.unique(genome).tolist()]
+        for score in (xs, oobr, sequence_fit):
+            np.negative(score, out=score)  # descending
+        # one group for each file and tier
+        group = bed * 8 + tier
+        del bed, tier
+        # the last key is the first to sort by; genome codes are in name order
+        order = np.lexsort((genome, sequence_fit, oobr, xs, group))
+        del xs, oobr, sequence_fit
+        self._genomes = genome[order]
+        group = group[order]
+        del order
+        # rows of (file, tier) are _bounds[file, tier] to _bounds[file, tier + 1]
+        n_beds = len(self._bed_code)
+        starts = np.arange(n_beds * 8, dtype=group.dtype)
+        self._bounds = np.searchsorted(group, starts).reshape(n_beds, 8)
+
+    def lists(self, bed_id: str) -> tuple:
+        """Genome names for tiers 1, 2 and 3.
+
+        A tier with no genome is an empty list. All three are None if the file
+        has no rows at all, which means it was not compared, or fits no genome.
+        """
+        code = self._bed_code.get(bed_id)
+        if code is None:
+            return (None, None, None)
+        self._listed[code] = True
+        bounds = self._bounds[code].tolist()
+        return tuple(
+            [
+                self.names[g]
+                for g in self._genomes[bounds[tier] : bounds[tier + 1]].tolist()
+            ]
+            for tier in (1, 2, 3)
+        )
+
+    def check_all_listed(self, threshold: float) -> None:
+        """Raise if too many files with rows were never asked for."""
+        total = len(self._listed)
+        missing = total - int(self._listed.sum())
+        _LOGGER.info(
+            f"  {missing} of {total} files with genome fit rows have no bed_stats "
+            f"row, so their genome fit is not exported"
+        )
+        if total and missing / total > threshold:
+            raise RuntimeError(
+                f"{missing} of {total} files with genome fit rows have no bed_stats "
+                f"row (more than {threshold:.2%}). Refusing to publish."
+            )
+
+
+def check_genomes(rows: list) -> list[tuple[str, str]]:
+    """``(name, digest)`` pairs sorted by name; raise if a name can't identify one."""
+    if any(not name for name, _ in rows):
+        raise RuntimeError("reference_genomes has a genome with no alias.")
+    names = [name for name, _ in rows]
+    repeated = sorted({name for name in names if names.count(name) > 1})
+    if repeated:
+        raise RuntimeError(f"reference_genomes repeats these aliases: {repeated}")
+    return sorted((name, digest) for name, digest in rows)
+
+
+def read_tier_lists(conn, genomes: list, fail_threshold: float) -> TierLists:
+    """Scan ``genome_ref_stats`` once, unordered, and group it here."""
+    plan = tier_scan_plan()
+    log_scan_cost(conn, "genome fit", plan)
+
+    start = time.monotonic()
+    expected = count_rows(conn, plan)
+    counted = time.monotonic()
+    _LOGGER.info(
+        f"Reading genome fit: ~{expected} rows (count took {counted - start:.1f} s)"
+    )
+    tiers = TierLists(genomes)
+    rows_read = 0
+    for batch in stream_plan(conn, plan, GENOME_FIT_BATCH_SIZE):
+        tiers.add(batch)
+        rows_read += len(batch)
+    scanned = time.monotonic()
+    check_completeness(rows_read, expected, fail_threshold)
+    tiers.finish()
+    _LOGGER.info(
+        f"  read {rows_read} rows in {scanned - counted:.1f} s, "
+        f"sorted in {time.monotonic() - scanned:.1f} s"
+    )
+    return tiers
+
+
+def stats_schema(plan: ColumnPlan):
+    """The ``bed_stats`` columns plus the tier list columns."""
+    import pyarrow as pa
+
+    schema = plan.schema
+    for name in TIER_COLUMNS:
+        schema = schema.append(pa.field(name, pa.list_(pa.string())))
+    return schema
+
+
+def add_tier_lists(batches, tiers: TierLists):
+    """Append the tier lists to batches of stats rows, whose first column is id."""
+    for batch in batches:
+        yield [row + tiers.lists(row[0]) for row in batch]
+
+
 def build_exports(
     conn,
     out_dir: Path,
@@ -364,47 +601,213 @@ def build_exports(
     fail_threshold: float,
 ) -> list[dict]:
     """
-    Write the three Parquet files, gating each against its pre-scan count.
+    Write the five Parquet files that come from Postgres, gating each scan
+    against its pre-scan count. The sixth file, embeddings, comes from Qdrant,
+    outside this snapshot: see ``build_embeddings``.
 
     Returns a list of per-file records: path, name, file_type, record_count,
     file_size, checksum. All reads happen in the caller's REPEATABLE READ
     transaction.
     """
-    records = []
+    import pyarrow as pa
+    from bbconf.db_utils import ReferenceGenome
+    from sqlalchemy import select
 
+    genomes = check_genomes(
+        conn.execute(select(ReferenceGenome.alias, ReferenceGenome.digest)).all()
+    )
+    # Each is one unordered scan. Never add ORDER BY or GROUP BY, and never join
+    # bed_stats or genome_ref_stats to bed: ORDER BY hung this export in August
+    # 2026.
     exports = [
         ("metadata", metadata_plan()),
         ("bedsets", bedsets_plan()),
         ("bedset_membership", membership_plan()),
+        ("stats", stats_plan()),
     ]
 
+    records = []
     for file_type, plan in exports:
+        schema = plan.schema
+        tiers = None
+        if file_type == "stats":
+            tiers = read_tier_lists(conn, genomes, fail_threshold)
+            used_genomes = tiers.used_genomes
+            schema = stats_schema(plan)
+
+        log_scan_cost(conn, file_type, plan)
+
+        start = time.monotonic()
         expected = count_rows(conn, plan)
+        counted = time.monotonic()
         fname = f"bedbase_{file_type}_{date_str}.parquet"
         path = out_dir / fname
-        _LOGGER.info(f"Exporting {file_type}: ~{expected} rows -> {fname}")
-
-        rows_written = write_parquet_batches(
-            path, plan.schema, stream_plan(conn, plan, batch_size)
+        _LOGGER.info(
+            f"Exporting {file_type}: ~{expected} rows -> {fname} "
+            f"(count took {counted - start:.1f} s)"
         )
-        check_completeness(rows_written, expected, fail_threshold)
 
-        entry = file_entry(path)
-        record = {
-            "path": str(path),
-            "name": entry["name"],
-            "file_type": file_type,
-            "record_count": rows_written,
-            "file_size": entry["bytes"],
-            "checksum": entry["sha256"],
-        }
+        batches = stream_plan(conn, plan, batch_size)
+        if tiers is not None:
+            batches = add_tier_lists(batches, tiers)
+        rows_written = write_parquet_batches(path, schema, batches)
+        scan_time = time.monotonic() - counted
+        check_completeness(rows_written, expected, fail_threshold)
+        if tiers is not None:
+            tiers.check_all_listed(fail_threshold)
+
+        record = file_record(path, file_type, rows_written)
         records.append(record)
         _LOGGER.info(
-            f"  wrote {rows_written} rows, {entry['bytes'] / 1e6:.1f} MB, "
-            f"sha256={entry['sha256'][:12]}…"
+            f"  wrote {rows_written} rows in {scan_time:.1f} s, "
+            f"{record['file_size'] / 1e6:.1f} MB, sha256={record['checksum'][:12]}…"
         )
 
+    # Only genomes with a fit row: reference_genomes has hundreds that no file was
+    # compared with, many with just a digest as their name.
+    path = out_dir / f"bedbase_genomes_{date_str}.parquet"
+    schema = pa.schema([("genome", pa.string()), ("digest", pa.string())])
+    rows_written = write_parquet_batches(path, schema, [used_genomes])
+    records.append(file_record(path, "genomes", rows_written))
+    _LOGGER.info(
+        f"Exported genomes: {rows_written} of {len(genomes)} have fit rows -> {path.name}"
+    )
     return records
+
+
+# --------------------------------------------------------------------------- #
+# Region2vec embeddings (Qdrant, outside the Postgres snapshot).
+# --------------------------------------------------------------------------- #
+
+
+def check_qdrant(agent) -> int:
+    """Fail early if the embeddings collection can't be read; return its dimension."""
+    client = agent.config.qdrant_client
+    if client is None:
+        raise RuntimeError(
+            "bbconf could not create a Qdrant client, so embeddings cannot be "
+            "exported. Check the qdrant host and API key in the bedbase config."
+        )
+    info = client.get_collection(agent.config.config.qdrant.file_collection)
+    return info.config.params.vectors.size
+
+
+def scroll_embeddings(client, collection: str, page_size: int = 2000):
+    """Yield one list of ``(id, vector)`` per page; ids have no dashes."""
+    attempts = 3
+    offset = None
+    while True:
+        for attempt in range(1, attempts + 1):
+            try:
+                points, next_offset = client.scroll(
+                    collection_name=collection,
+                    limit=page_size,
+                    offset=offset,
+                    with_payload=False,
+                    with_vectors=True,
+                )
+                break
+            except Exception as err:
+                if attempt == attempts:
+                    raise
+                _LOGGER.warning(
+                    f"Qdrant scroll failed at offset {offset} "
+                    f"(attempt {attempt} of {attempts}): {err}"
+                )
+                time.sleep(5 * attempt)
+        yield [(str(point.id).replace("-", ""), point.vector) for point in points]
+        if next_offset is None:
+            return
+        offset = next_offset
+
+
+def build_embeddings(
+    client,
+    collection: str,
+    model: str,
+    dimension: int,
+    metadata_path,
+    out_dir: Path,
+    date_str: str,
+    fail_threshold: float,
+) -> dict:
+    """
+    Write the embeddings Parquet file: one row per BED file with an embedding.
+
+    Only ids that this run's metadata file marks ``file_indexed`` are written.
+    Qdrant also holds leftover vectors of other files: some are from genomes the
+    model was not trained on, and some are all zeros.
+
+    Returns the same per-file record as ``build_exports``, plus ``extra``, which
+    goes into the manifest entry.
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    metadata = pq.read_table(metadata_path, columns=["id", "file_indexed"])
+    known_ids = set(metadata["id"].to_pylist())
+    indexed_ids = set(metadata.filter(pc.field("file_indexed"))["id"].to_pylist())
+    if not indexed_ids:
+        # check_completeness passes when it expects zero rows
+        raise RuntimeError("No BED file in the metadata export has file_indexed=true.")
+
+    schema = pa.schema(
+        [("id", pa.string()), ("embedding", pa.list_(pa.float32()))],
+        metadata={"model": model, "dimension": str(dimension)},
+    )
+    path = Path(out_dir) / f"bedbase_embeddings_{date_str}.parquet"
+    written_ids: set[str] = set()
+    dropped = 0
+
+    def indexed_batches():
+        nonlocal dropped
+        for page in scroll_embeddings(client, collection):
+            batch = []
+            for bed_id, vector in page:
+                if bed_id not in indexed_ids:
+                    dropped += 1
+                    continue
+                if bed_id in written_ids:
+                    raise RuntimeError(f"Qdrant returned {bed_id} more than once.")
+                if len(vector) != dimension:
+                    raise RuntimeError(
+                        f"The embedding of {bed_id} has {len(vector)} numbers, "
+                        f"expected {dimension}."
+                    )
+                written_ids.add(bed_id)
+                batch.append((bed_id, vector))
+            yield batch
+
+    _LOGGER.info(
+        f"Exporting embeddings: ~{len(indexed_ids)} rows from Qdrant collection "
+        f"'{collection}' -> {path.name}"
+    )
+    start = time.monotonic()
+    # Dictionary encoding makes float vectors larger, not smaller.
+    rows_written = write_parquet_batches(
+        path, schema, indexed_batches(), use_dictionary=False
+    )
+    scroll_time = time.monotonic() - start
+    _LOGGER.info(f"  dropped {dropped} points not marked file_indexed")
+    check_completeness(rows_written, len(indexed_ids), fail_threshold)
+
+    record = file_record(path, "embeddings", rows_written)
+    record["extra"] = {
+        "model": model,
+        "dimension": dimension,
+        "files_without_embedding": len(known_ids - written_ids),
+    }
+    _LOGGER.info(
+        f"  wrote {rows_written} rows in {scroll_time:.1f} s, "
+        f"{record['file_size'] / 1e6:.1f} MB, sha256={record['checksum'][:12]}…"
+    )
+    return record
+
+
+# --------------------------------------------------------------------------- #
+# Manifest.
+# --------------------------------------------------------------------------- #
 
 
 def write_manifest(
@@ -427,23 +830,14 @@ def write_manifest(
                 "rows": r["record_count"],
                 "bytes": r["file_size"],
                 "sha256": r["checksum"],
+                **r.get("extra", {}),
             }
             for r in records
         ],
     }
     path = out_dir / f"manifest_{date_str}.json"
     path.write_text(json.dumps(manifest, indent=2))
-
-    entry = file_entry(path)
-    record = {
-        "path": str(path),
-        "name": entry["name"],
-        "file_type": "manifest",
-        "record_count": None,
-        "file_size": entry["bytes"],
-        "checksum": entry["sha256"],
-    }
-    return record
+    return file_record(path, "manifest", None)
 
 
 # --------------------------------------------------------------------------- #
@@ -459,14 +853,17 @@ def run_snapshot(
     publish: bool = False,
 ) -> None:
     """
-    Build a bulk metadata snapshot, optionally publishing it.
+    Build a bulk snapshot (six Parquet files and a manifest), optionally
+    publishing it. If any file fails, nothing is published.
 
     Args:
         bedbase_config: Path to the bedbase config file.
         output_dir: Local directory for the built artifacts.
-        batch_size: Rows per server-side fetch / Parquet write batch.
+        batch_size: Rows per server-side fetch / Parquet write batch
+            (the genome fit scan and embeddings use their own).
         fail_threshold: Abort without publishing if this fraction of rows is
-            missing versus the pre-scan count.
+            missing versus the pre-scan count, or this fraction of the
+            ``file_indexed`` BED files has no embedding.
         publish: If True, upload the artifacts to S3 and record them in the
             ``bed_snapshots`` table (both done inside bbconf).
     """
@@ -485,6 +882,9 @@ def run_snapshot(
     agent = BedBaseAgent(bedbase_config, init_ml=False)
     source_db = agent.config.config.database.database
 
+    # Before the long scans, so a Qdrant outage fails within seconds.
+    dimension = check_qdrant(agent)
+
     # One REPEATABLE READ transaction: counts and the full scans share a
     # consistent snapshot.
     with agent.config.db_engine.engine.connect().execution_options(
@@ -496,6 +896,21 @@ def run_snapshot(
         # does not leak.
         conn.execute(text("SET statement_timeout = 0"))
         records = build_exports(conn, out_dir, date_str, batch_size, fail_threshold)
+
+    # After the connection closes, so the transaction is not held open meanwhile.
+    metadata_path = next(r["path"] for r in records if r["file_type"] == "metadata")
+    records.append(
+        build_embeddings(
+            client=agent.config.qdrant_client,
+            collection=agent.config.config.qdrant.file_collection,
+            model=agent.config.config.path.region2vec,
+            dimension=dimension,
+            metadata_path=metadata_path,
+            out_dir=out_dir,
+            date_str=date_str,
+            fail_threshold=fail_threshold,
+        )
+    )
 
     ended = datetime.datetime.now(datetime.timezone.utc).isoformat()
     manifest_record = write_manifest(
