@@ -3,6 +3,15 @@
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format.
 
 
+# [Unreleased]
+## Changed:
+- The genome name of a BED file is found by ruling assemblies out: a file cannot be on an assembly if it uses a chromosome that the assembly does not have, or has a region past the end of one. If one assembly of the species is left, the file gets its name. If several are left, the submitted name picks one of them. Before, bedboss took the best-scoring human or mouse reference, which often named an mm10 file mm39, and gave no name when several versions of one assembly scored the same.
+- This works for 19 species instead of human and mouse only. The chromosome lengths come with the package (`bedboss/assembly_sizes.json`).
+- `standardize_genome_name` no longer takes a `reference_validator`.
+
+## Added:
+- GEO uploads also read the genome from the file name. For files of a whole series, which come without a genome, they read it from the GEO records of the series' samples.
+
 # [0.15.0] - 2026-12-23
 ## Added:
 - `bedboss snapshot new` writes three more Parquet files: `stats`, `genomes` and `embeddings`.

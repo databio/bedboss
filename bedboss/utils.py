@@ -4,6 +4,7 @@ import logging
 import os
 import time
 import urllib.request
+from collections.abc import Iterable
 from functools import wraps
 from io import StringIO
 
@@ -23,7 +24,7 @@ from bedboss.const import (
 )
 from bedboss.exceptions import BedBossException, QualityException
 from bedboss.genome_names import choose_genome
-from bedboss.refgenome_validator.main import ReferenceValidator
+from bedboss.refgenome_validator.utils import get_bed_chrom_info
 
 _LOGGER = logging.getLogger("bedboss")
 
@@ -31,27 +32,23 @@ _LOGGER = logging.getLogger("bedboss")
 def standardize_genome_name(
     input_genome: str,
     bedfile: str | RegionSet = None,
-    reference_validator: ReferenceValidator = None,
     species: str = None,
+    study: Iterable[str] = (),
 ) -> str:
     """
     Standardize user provided genome. ``choose_genome`` has the rules.
 
     Args:
         input_genome: User provided genome to standardize.
-        bedfile: Path to bed file. If given, it is compared with the references.
-        reference_validator: ReferenceValidator object, if None a new one will be created.
+        bedfile: BED file. If given, its chromosomes are compared with the assemblies.
         species: Species of the sample, if known.
+        study: Assemblies that the records of the whole study mention.
 
     Returns:
         Standardized genome name.
     """
-    predicted_genome = None
-    if bedfile:
-        if not reference_validator:
-            reference_validator = ReferenceValidator()
-        predicted_genome = reference_validator.predict(bedfile)[0]
-    return choose_genome(input_genome, species, predicted_genome)
+    max_ends = get_bed_chrom_info(bedfile) if bedfile else None
+    return choose_genome(input_genome, species, max_ends, study)
 
 
 def download_file(url: str, path: str, no_fail: bool = False) -> None:

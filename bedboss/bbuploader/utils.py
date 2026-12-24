@@ -1,10 +1,53 @@
 import logging
 import os
+import re
 import urllib.request
 
+import peprs
+
 from bedboss.bbuploader.constants import DEFAULT_GEO_TAG, PKG_NAME
+from bedboss.genome_names import find_assemblies
 
 _LOGGER = logging.getLogger(PKG_NAME)
+
+# Where the GEO record of a sample states its genome
+GENOME_FIELDS = (
+    "genome_build",
+    "assembly",
+    "genome_build_assembly",
+    "reference_genome_for_processed_files",
+    "processed_data_file_build",
+)
+
+
+def find_series_assemblies(gse: str) -> list[str]:
+    """
+    List the assemblies that the GEO records of a series' samples state.
+
+    Args:
+        gse: GEO series number.
+
+    Returns:
+        Their names in BEDbase. Empty if the records cannot be read: the genome is
+        then left open, which must not stop the upload.
+    """
+    try:
+        samples = peprs.Project.from_pephub(f"geo/{gse.lower()}:default").samples
+        records = [sample.to_dict() for sample in samples]
+    except Exception as err:
+        _LOGGER.warning(f"No GEO records of the samples of '{gse}': {err}")
+        return []
+    stated = set()
+    for record in records:
+        texts = [str(record[f]) for f in GENOME_FIELDS if record.get(f)]
+        if not texts:
+            texts = re.findall(
+                r"(?:genome[_ ]build|assembly)\s*:\s*([^\n|;]{2,80})",
+                str(record.get("sample_data_processing") or ""),
+                re.IGNORECASE,
+            )
+        stated.update(texts)
+    return sorted({name for text in stated for name in find_assemblies(text)})
 
 
 def build_gse_identifier(gse: str, geo_tag: str) -> str:
