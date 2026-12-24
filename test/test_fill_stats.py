@@ -196,6 +196,16 @@ def test_plot_numbers_count_every_region(references, tmp_path):
     }
 
 
+def test_swapped_regions_are_read_the_right_way_round(references, tmp_path):
+    good, swapped = tmp_path / "good.bed", tmp_path / "swapped.bed"
+    good.write_text("chr1\t100\t150\nchr1\t300\t420\nchr2\t50\t90\n")
+    swapped.write_text("chr1\t100\t150\nchr1\t420\t300\nchr2\t90\t50\n")
+    for refs in (None, gtars_stats.load_references(references, "test1")):
+        expected = gtars_stats.calculate_stats(good, refs)
+        assert gtars_stats.calculate_stats(swapped, refs) == expected
+        assert expected["mean_region_width"] == 70
+
+
 def test_distances_follow_the_direction_of_the_gene(references, tmp_path):
     gtf = tmp_path / "genes.gtf"
     gene = 'chr1\tt\tgene\t{}\t{}\t.\t{}\t.\tgene_type "protein_coding";\n'
@@ -429,6 +439,23 @@ def test_save_without_a_reference_never_replaces_better_numbers(database, tmp_pa
     expected["bed_stats", "pig"]["distributions"] = plots
     fill_stats.save(engine, results, replace=True)
     assert _dump(engine) == expected
+
+
+def test_save_leaves_out_plot_numbers_that_are_too_big(database, tmp_path, monkeypatch):
+    engine, add = database
+    add("small")
+    add("big")
+    results = tmp_path / "out"
+    _write_results(results, "small", "big")
+    path = results / "results-a.jsonl"
+    small, big = path.read_text().splitlines()
+    big = json.loads(big)
+    big["plots"]["gc_histogram"] = [0] * 1000
+    path.write_text(f"{small}\n{json.dumps(big)}\n")
+    monkeypatch.setattr(fill_stats, "MAX_PLOT_NUMBERS", 1000)
+    counts = fill_stats.save(engine, results)
+    assert (counts["(written)"], counts["plot numbers too big"]) == (1, 1)
+    assert _dump(engine)["bed_stats", "big"]["distributions"] is None
 
 
 def test_save_rolls_back_a_batch_with_an_unknown_id(database, tmp_path, monkeypatch):

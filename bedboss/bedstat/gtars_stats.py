@@ -168,6 +168,7 @@ def calculate_stats(bed_path: str | Path, refs: References | None) -> dict:
     total = len(regions)
     if total == 0:
         raise ValueError("the file has no regions")
+    regions = _turn_swapped_regions(regions)
     if refs is None:
         return {
             "number_of_regions": total,
@@ -270,6 +271,24 @@ def _index_gene_starts(gtf: Path) -> dict[str, object]:
             )
         )
     return indexes
+
+
+def _turn_swapped_regions(regions: RegionSet) -> RegionSet:
+    """
+    Read regions whose start is after their end the right way round.
+
+    Some files list regions on the minus strand like that. gtars takes the width
+    of such a region for about 4.3 billion, and its place for far off the
+    chromosome, which gave position plots with millions of empty bins.
+    """
+    if max(regions.widths()) <= max(regions.get_max_end_per_chr().values()):
+        return regions
+    chroms, starts, ends = [], [], []
+    for region in regions:
+        chroms.append(region.chr)
+        starts.append(min(region.start, region.end))
+        ends.append(max(region.start, region.end))
+    return RegionSet.from_vectors(chroms, starts, ends)
 
 
 def _with_our_names(regions: RegionSet, names: dict[str, str]) -> RegionSet:

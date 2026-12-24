@@ -87,6 +87,9 @@ SEQCOL_URL = "https://api.refgenie.org/seqcol"
 
 SAVE_BATCH = 500
 SAVE_PAUSE = 0.2  # seconds; the database is small and serves the website
+# Characters of JSON. Normal is under 30,000; one file with 66 million stopped the
+# database from answering the website.
+MAX_PLOT_NUMBERS = 100_000
 
 READ_ONLY = "-c default_transaction_read_only=on"
 
@@ -540,7 +543,8 @@ def save(
     A row that already has exactly these numbers, but not these plot numbers, gets
     only the plot numbers, also without ``replace``. So does a file without a
     reference. Files whose species does not fit the genome never get numbers that
-    were calculated with a reference, so that ``blank`` lasts.
+    were calculated with a reference, so that ``blank`` lasts. Files with more than
+    MAX_PLOT_NUMBERS are left out.
 
     Args:
         engine: SQLAlchemy engine.
@@ -648,6 +652,8 @@ def _save_group(row: dict, stored: dict | None, columns: Iterable[str]) -> str:
         return "no row"
     if stored["number_of_regions"] not in (None, row["number_of_regions"]):
         return "count differs"
+    if len(json.dumps(row["plots"])) > MAX_PLOT_NUMBERS:
+        return "plot numbers too big"
     has_plots = _with_plots(row, stored) == stored["distributions"]
     if row["genome"] == NO_REFERENCE:
         if stored["gc_content"] is not None:

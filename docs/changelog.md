@@ -16,6 +16,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   - `save` also writes the region count and mean width, because uploads could store a wrong width, or neither.
   - `save` also writes the numbers behind the plots of a file (a few KB) to `distributions` in `bed_stats`, so the website can draw them without the BED file: region widths, distances between neighbors, positions on the chromosomes, and for human and mouse files the distance to the nearest gene start, observed and expected genomic partitions, and GC content. The format is that of the compressed distributions in #153.
   - Files without a reference genome in BEDbase get the plot numbers that do not need one.
+  - Regions whose start is after their end are read the right way round. Some files list regions on the minus strand like that.
+  - `save` leaves out files whose plot numbers are larger than 100,000 characters (normal is under 30,000), because one huge row can stop the database from answering the website.
   - Files whose listed species does not fit their genome name are left out: BEDbase has human and mouse references only, so statistics against the stored name would be meaningless. `blank` clears such statistics that were already saved, and `restore` puts them back.
 
 ## Changed:

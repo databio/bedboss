@@ -51,7 +51,9 @@ def plot_numbers(
             for name, stats in regions.chromosome_statistics().items()
         }
     )
-    shown = dict(counts.most_common(MAX_SEQUENCES))
+    # By name when they tie, so that the same file always gives the same numbers
+    most_first = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    shown = dict(most_first[:MAX_SEQUENCES])
     numbers = {
         "sequences": len(counts),
         "chromosome_stats": {
