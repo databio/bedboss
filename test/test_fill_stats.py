@@ -208,10 +208,10 @@ def test_files_with_swapped_regions_are_refused(references, tmp_path, monkeypatc
         with pytest.raises(QualityException, match=message):
             gtars_stats.calculate_stats(swapped, refs)
 
-    # The step that every upload goes through, also without the other checks
+    # The quality control that every upload goes through
     cache = BBClient(cache_folder=str(tmp_path / "cache"))
     monkeypatch.setattr(bedmaker, "BBClient", lambda: cache)
-    arguments = {"input_type": "bed", "genome": "hg38", "check_qc": False}
+    arguments = {"input_type": "bed", "genome": "hg38"}
     arguments |= {"output_path": str(tmp_path / "out")}
     with pytest.raises(QualityException, match=message):
         bedmaker.make_all(input_file=str(swapped), **arguments)

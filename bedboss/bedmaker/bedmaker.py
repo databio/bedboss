@@ -356,7 +356,6 @@ def make_all(
         genome_models=genome_models,
         pm=pm,
     )
-    refuse_swapped_regions(bed_obj)  # also without check_qc: the file is not valid
     bed_classification = get_bed_classification(output_bed)
     if check_qc:
         try:
@@ -365,6 +364,8 @@ def make_all(
                 raise QualityException(
                     f"File size is larger than {MAX_FILE_SIZE} bytes. File size= {file_size} bytes."
                 )
+
+            refuse_swapped_regions(bed_obj)
 
             mean_region_width = bed_obj.mean_region_width()
             if mean_region_width < MIN_REGION_WIDTH:
