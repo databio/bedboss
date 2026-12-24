@@ -19,6 +19,7 @@ from bedboss.bedmaker.const import (
 )
 from bedboss.bedmaker.models import BedMakerOutput, InputTypes
 from bedboss.bedmaker.utils import write_chrom_sizes_file
+from bedboss.bedqc import refuse_swapped_regions
 from bedboss.const import MAX_FILE_SIZE, MAX_REGION_NUMBER, MIN_REGION_WIDTH
 from bedboss.exceptions import BedBossException, QualityException, RequirementsException
 from bedboss.refgenome_validator.genome_model import GenomeModel
@@ -355,6 +356,7 @@ def make_all(
         genome_models=genome_models,
         pm=pm,
     )
+    refuse_swapped_regions(bed_obj)  # also without check_qc: the file is not valid
     bed_classification = get_bed_classification(output_bed)
     if check_qc:
         try:

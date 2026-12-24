@@ -16,13 +16,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   - `save` also writes the region count and mean width, because uploads could store a wrong width, or neither.
   - `save` also writes the numbers behind the plots of a file (a few KB) to `distributions` in `bed_stats`, so the website can draw them without the BED file: region widths, distances between neighbors, positions on the chromosomes, and for human and mouse files the distance to the nearest gene start, observed and expected genomic partitions, and GC content. The format is that of the compressed distributions in #153.
   - Files without a reference genome in BEDbase get the plot numbers that do not need one.
-  - Regions whose start is after their end are read the right way round. Some files list regions on the minus strand like that.
   - `save` leaves out files whose plot numbers are larger than 100,000 characters (normal is under 30,000), because one huge row can stop the database from answering the website.
   - Files whose listed species does not fit their genome name are left out: BEDbase has human and mouse references only, so statistics against the stored name would be meaningless. `blank` clears such statistics that were already saved, and `restore` puts them back.
 
 ## Changed:
 - R is no longer needed. Full (non-lite) uploads calculate their statistics with gtars, the same way as `bedboss fill-stats`, and save the numbers behind the plots. GC content, TSS distance and genomic partitions need the reference files made by `bedboss fill-stats prep`: give the folder with `--references` or in `BEDBOSS_REFERENCES`. Without it they are left out, and `bedboss fill-stats` can add them later.
 - A full upload compares a file with the genome that bedboss chooses for it, not with the one that was submitted.
+- Uploads refuse a BED file that has a region whose start is after its end, and `bedboss fill-stats` reports it as failed. Such a region counted as about 4.3 billion bp wide, which made the statistics and plots of the whole file wrong.
 - `bedboss run-stats` writes `<bed file>.stats.json` and no longer starts a pipeline.
 - `bedboss snapshot new` now needs a reachable Qdrant server (`qdrant:` in the bedbase config). If Qdrant fails, or more than `--fail-threshold` of the indexed files have no vector, nothing is published.
 - `bedboss download-umap` needs the new `umap` extra (`pip install 'bedboss[umap]'`). `umap-learn` used to come with bbconf, which makes it optional in 0.19.0. The extra installs `bbconf[umap]`, so the saved UMAP model uses the same `pynndescent` that bbconf loads it with.

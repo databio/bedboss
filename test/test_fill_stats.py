@@ -5,10 +5,13 @@ import json
 
 import pytest
 from bbconf.models.bed_models import BedStatsModel
+from geniml.bbclient import BBClient
 from sqlalchemy import JSON
 
+from bedboss.bedmaker import bedmaker
 from bedboss.bedstat import gtars_stats, plot_numbers
 from bedboss.bedstat.bedstat import bedstat
+from bedboss.exceptions import QualityException
 from bedboss.scripts import fill_stats
 
 # One gene on the + strand of chr1, 5000-7999 (1-based GTF: 5001-8000), with
@@ -196,14 +199,25 @@ def test_plot_numbers_count_every_region(references, tmp_path):
     }
 
 
-def test_swapped_regions_are_read_the_right_way_round(references, tmp_path):
-    good, swapped = tmp_path / "good.bed", tmp_path / "swapped.bed"
-    good.write_text("chr1\t100\t150\nchr1\t300\t420\nchr2\t50\t90\n")
-    swapped.write_text("chr1\t100\t150\nchr1\t420\t300\nchr2\t90\t50\n")
+def test_files_with_swapped_regions_are_refused(references, tmp_path, monkeypatch):
+    lines = ["chr1\t100\t150", "chr1\t420\t300", "chr2\t50\t90"]
+    swapped = tmp_path / "swapped.bed"
+    swapped.write_text("\n".join(lines) + "\n")
+    message = "1 of 3 regions, first in chr1:420-300"
     for refs in (None, gtars_stats.load_references(references, "test1")):
-        expected = gtars_stats.calculate_stats(good, refs)
-        assert gtars_stats.calculate_stats(swapped, refs) == expected
-        assert expected["mean_region_width"] == 70
+        with pytest.raises(QualityException, match=message):
+            gtars_stats.calculate_stats(swapped, refs)
+
+    # The step that every upload goes through, also without the other checks
+    cache = BBClient(cache_folder=str(tmp_path / "cache"))
+    monkeypatch.setattr(bedmaker, "BBClient", lambda: cache)
+    arguments = {"input_type": "bed", "genome": "hg38", "check_qc": False}
+    arguments |= {"output_path": str(tmp_path / "out")}
+    with pytest.raises(QualityException, match=message):
+        bedmaker.make_all(input_file=str(swapped), **arguments)
+    # A region of 0 bp is allowed
+    swapped.write_text("\n".join([lines[0], "chr1\t420\t420", lines[2]]) + "\n")
+    assert len(bedmaker.make_all(input_file=str(swapped), **arguments).bed_object) == 3
 
 
 def test_distances_follow_the_direction_of_the_gene(references, tmp_path):
