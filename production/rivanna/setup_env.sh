@@ -36,7 +36,7 @@ if [[ ! -d "$ENVS/$COMMIT" ]]; then
   # uv's own Python: Rivanna's modules get removed
   "$UV" venv --managed-python --python 3.12 --relocatable "$build"
   # Leaves out bbconf[local], the large machine learning packages
-  echo "bbconf>=0.17.0" >"$build/overrides.txt"
+  echo "bbconf>=0.20.0" >"$build/overrides.txt"
   # A git URL, not the folder, so that uncommitted edits never get in
   "$UV" pip install --python "$build/bin/python" --overrides "$build/overrides.txt" \
     "bedboss @ git+file://$REPO@$COMMIT" "gtars==$GTARS_VERSION"

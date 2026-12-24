@@ -1,7 +1,7 @@
 """
 Bulk snapshot of the bedbase catalog, plus its ``bedboss snapshot`` CLI sub-app.
 
-A snapshot is six Parquet files and a JSON manifest:
+A snapshot is six Parquet files, one gzipped TSV file and a JSON manifest:
 
 - ``metadata``, ``bedsets``, ``bedset_membership``, ``stats`` and ``genomes``
   come from Postgres and share one database snapshot. ``stats`` also lists the
@@ -10,6 +10,7 @@ A snapshot is six Parquet files and a JSON manifest:
 - ``embeddings`` (region2vec) comes from Qdrant. It is read just after the
   Postgres snapshot closes, then limited to the ids that run's metadata file
   marks ``file_indexed``.
+- ``metadata_tsv`` is the finished ``metadata`` file, written again as text.
 
 Two-phase flow with a clean bedboss/bbconf boundary:
 
@@ -31,6 +32,8 @@ Two-phase flow with a clean bedboss/bbconf boundary:
   ``BedSnapshotArtifact`` models — a single bbconf call that uploads every file
   to S3 (under the fixed ``snapshot/`` prefix) *and* records it in the
   ``bed_snapshots`` table. bedboss never touches boto3 or the ORM directly.
+  The same files are then uploaded to ``snapshot/latest/``, under names without
+  a date that never change. Those copies are not in ``bed_snapshots``.
 
 Heavy imports (pyarrow, sqlalchemy, the bbconf agent) are deferred into the
 functions that need them so importing this module for its CLI app stays cheap.
@@ -65,6 +68,13 @@ GENOME_FIT_BATCH_SIZE = 200_000
 # One list column per tier in the stats file. Tier 4 (poor fit) is not exported.
 TIER_COLUMNS = ("tier1_genomes", "tier2_genomes", "tier3_genomes")
 
+# Same address bbconf uses (BedAgentBedSet.get_bedset_pep). It does not go
+# through the API, so a download costs the database nothing.
+BED_URL = "https://data2.bedbase.org/files/{0}/{1}/{id}.bed.gz"
+
+# The newest files, under names that never change (see latest_name).
+LATEST_PREFIX = "snapshot/latest"
+
 
 # --------------------------------------------------------------------------- #
 # CLI sub-app: ``bedboss snapshot ...`` (registered in bedboss/cli.py).
@@ -80,9 +90,11 @@ snapshot_app = typer.Typer(
 @snapshot_app.command(
     "new",
     help="Build a new bulk snapshot: six Parquet files (metadata, bedsets, "
-    "bedset_membership, stats, genomes, embeddings) and a manifest, optionally "
-    "publishing it to S3 and the database. Embeddings are read from Qdrant, just "
-    "after the Postgres snapshot that the other files share.",
+    "bedset_membership, stats, genomes, embeddings), the metadata again as "
+    "gzipped TSV, and a manifest. Optionally publish it to S3 and the database, "
+    "with a copy under snapshot/latest/, where the file names never change. "
+    "Embeddings are read from Qdrant, just after the Postgres snapshot that the "
+    "other files share.",
 )
 def snapshot_new(
     bedbase_config: str = typer.Option(
@@ -406,6 +418,62 @@ def write_parquet_batches(
     return rows_written
 
 
+def bed_url(bed_id: str) -> str:
+    """The download address of a BED file."""
+    return BED_URL.format(bed_id[0], bed_id[1], id=bed_id)
+
+
+def add_bed_url(batches):
+    """Append the download address to batches of metadata rows, whose first column is id."""
+    for batch in batches:
+        yield [row + (bed_url(row[0]),) for row in batch]
+
+
+def _tsv_column(col):
+    """Lists become comma-joined text. Tabs, line breaks and double quotes are
+    replaced, so a value can never shift a column."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    if pa.types.is_list(col.type):
+        col = pc.binary_join(col, ",")
+    if pa.types.is_string(col.type):
+        col = pc.replace_substring_regex(col, r"[\t\r\n]+", " ")
+        col = pc.replace_substring(col, '"', "'")
+    return col
+
+
+def write_metadata_tsv(parquet_path, tsv_path) -> int:
+    """Write the metadata Parquet file again as gzipped TSV. Reads no database.
+
+    Returns the number of rows written.
+    """
+    import gzip
+
+    import pyarrow as pa
+    import pyarrow.csv as pcsv
+    import pyarrow.parquet as pq
+
+    source = pq.ParquetFile(parquet_path)
+    # pyarrow would quote the header, so write that line by hand
+    options = pcsv.WriteOptions(
+        include_header=False, delimiter="\t", quoting_style="none"
+    )
+    rows = 0
+    with gzip.open(tsv_path, "wb", compresslevel=6) as out:
+        out.write(("\t".join(source.schema_arrow.names) + "\n").encode())
+        for batch in source.iter_batches(batch_size=DEFAULT_BATCH_SIZE):
+            columns = [_tsv_column(c) for c in batch.columns]
+            pcsv.write_csv(pa.table(columns, names=batch.schema.names), out, options)
+            rows += batch.num_rows
+    return rows
+
+
+def latest_name(name: str, date_str: str) -> str:
+    """The file name without its date: the fixed name under snapshot/latest/."""
+    return name.replace(f"_{date_str}", "")
+
+
 # --------------------------------------------------------------------------- #
 # Database streaming (server-side cursors; sequential, unordered scans).
 # --------------------------------------------------------------------------- #
@@ -413,8 +481,11 @@ def write_parquet_batches(
 
 def stream_plan(conn, plan: ColumnPlan, batch: int):
     """Yield lists of coerced row tuples from a streamed, unordered scan."""
+    from bbconf.bulk import wait_until_calm
+
     result = conn.execute(plan.select().execution_options(yield_per=batch))
     for partition in result.partitions():
+        wait_until_calm()
         yield [_coerce_row(row, plan.json_idx) for row in partition]
 
 
@@ -433,10 +504,10 @@ def log_scan_cost(conn, file_type: str, plan: ColumnPlan) -> None:
     table = plan.count_from()
     size = conn.execute(select(func.pg_relation_size(table.name))).scalar_one()
     sql = str(plan.select().compile(dialect=conn.dialect))
-    explain = conn.exec_driver_sql(f"EXPLAIN {sql}").scalars().all()
+    explain = conn.exec_driver_sql(f"EXPLAIN DECLARE c CURSOR FOR {sql}")
     _LOGGER.info(
         f"{file_type}: {table.name} heap is {size / 1e6:.1f} MB; plan:\n"
-        + "\n".join(f"  {line}" for line in explain)
+        + "\n".join(f"  {line}" for line in explain.scalars())
     )
 
 
@@ -634,6 +705,8 @@ def build_exports(
             tiers = read_tier_lists(conn, genomes, fail_threshold)
             used_genomes = tiers.used_genomes
             schema = stats_schema(plan)
+        elif file_type == "metadata":
+            schema = schema.append(pa.field("bed_url", pa.string()))
 
         log_scan_cost(conn, file_type, plan)
 
@@ -650,6 +723,8 @@ def build_exports(
         batches = stream_plan(conn, plan, batch_size)
         if tiers is not None:
             batches = add_tier_lists(batches, tiers)
+        elif file_type == "metadata":
+            batches = add_bed_url(batches)
         rows_written = write_parquet_batches(path, schema, batches)
         scan_time = time.monotonic() - counted
         check_completeness(rows_written, expected, fail_threshold)
@@ -853,8 +928,8 @@ def run_snapshot(
     publish: bool = False,
 ) -> None:
     """
-    Build a bulk snapshot (six Parquet files and a manifest), optionally
-    publishing it. If any file fails, nothing is published.
+    Build a bulk snapshot (six Parquet files, one TSV file and a manifest),
+    optionally publishing it. If any file fails, nothing is published.
 
     Args:
         bedbase_config: Path to the bedbase config file.
@@ -865,7 +940,8 @@ def run_snapshot(
             missing versus the pre-scan count, or this fraction of the
             ``file_indexed`` BED files has no embedding.
         publish: If True, upload the artifacts to S3 and record them in the
-            ``bed_snapshots`` table (both done inside bbconf).
+            ``bed_snapshots`` table (both done inside bbconf), then replace the
+            copies under ``snapshot/latest/``.
     """
     from bbconf.bbagent import BedBaseAgent
     from bbconf.models.base_models import BedSnapshotArtifact
@@ -890,15 +966,24 @@ def run_snapshot(
     with agent.config.db_engine.engine.connect().execution_options(
         isolation_level="REPEATABLE READ"
     ) as conn:
-        # The app role carries a server-side statement_timeout (45s); the full
-        # table scans here legitimately run longer, so opt this dedicated
-        # connection out. It is closed at the end of the block, so the setting
-        # does not leak.
-        conn.execute(text("SET statement_timeout = 0"))
+        # These are the longest reads we have, so this job asks for more time.
+        conn.execute(text("SET statement_timeout = '30min'"))
+        # For a cursor, Postgres expects that only the first rows are wanted, and
+        # joins bed and bed_metadata by 930,000 random reads. This export reads
+        # every row: tell it so, and it reads both tables from start to end.
+        conn.execute(text("SET cursor_tuple_fraction = 1"))
         records = build_exports(conn, out_dir, date_str, batch_size, fail_threshold)
 
     # After the connection closes, so the transaction is not held open meanwhile.
     metadata_path = next(r["path"] for r in records if r["file_type"] == "metadata")
+    tsv_path = out_dir / f"bedbase_metadata_{date_str}.tsv.gz"
+    start = time.monotonic()
+    rows = write_metadata_tsv(metadata_path, tsv_path)
+    records.append(file_record(tsv_path, "metadata_tsv", rows))
+    _LOGGER.info(
+        f"Wrote {tsv_path.name}: {rows} rows in {time.monotonic() - start:.1f} s, "
+        f"{records[-1]['file_size'] / 1e6:.1f} MB"
+    )
     records.append(
         build_embeddings(
             client=agent.config.qdrant_client,
@@ -944,3 +1029,11 @@ def run_snapshot(
     for row in result.results:
         url = f"{http_prefix}{row.file_path}" if http_prefix else row.file_path
         _LOGGER.info(f"Published {url}")
+
+    # The same files under names that never change. This comes after the dated
+    # files are recorded, so a failed publish leaves last month's in place. The
+    # manifest is last: it says which build "latest" is.
+    for r in records + [manifest_record]:
+        key = f"{LATEST_PREFIX}/{latest_name(r['name'], date_str)}"
+        agent.config.upload_s3(r["path"], s3_path=key)
+        _LOGGER.info(f"Updated {key}")

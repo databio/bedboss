@@ -85,8 +85,9 @@ DOWNLOAD_TRIES = 3
 
 SEQCOL_URL = "https://api.refgenie.org/seqcol"
 
-SAVE_BATCH = 500
-SAVE_PAUSE = 0.2  # seconds; the database is small and serves the website
+# Saving 100,000 files uses about 10% of the disk allowance that AWS gives the
+# database (EBSByteBalance%). When that is used up, every app on it is slow.
+MAX_SAVE = 100_000
 # Characters of JSON. Normal is under 30,000; one file with 66 million stopped the
 # database from answering the website.
 MAX_PLOT_NUMBERS = 100_000
@@ -199,16 +200,35 @@ def save_command(
     replace: bool = typer.Option(
         False, help="Also overwrite statistics that are already stored"
     ),
+    after: str = typer.Option(
+        "",
+        help=f"Continue after this id. One run saves at most {MAX_SAVE:,} files, "
+        "and prints the id to continue after",
+    ),
 ):
+    from bbconf.bulk import DatabaseBusy
+
     if not dry_run:
         refuse_if_locked()
     engine = open_engine(bedbase_config)
-    print(f"Missing before: {len(missing_ids(engine)):,}")
-    counts = save(engine, results, dry_run, replace)
+    try:
+        counts, last = save(engine, results, dry_run, replace, after)
+    except DatabaseBusy as err:
+        print(err)
+        print(_how_to_continue(err.last))
+        raise typer.Exit(1)
     for group, count in counts.items():
         print(f"{group}: {count:,}")
-    if not dry_run:
-        print(f"Missing after: {len(missing_ids(engine)):,}")
+    if last:
+        print(_how_to_continue(last))
+
+
+def _how_to_continue(last: str | None) -> str:
+    again = f"with --after {last}" if last else "again"
+    return (
+        "Check the disk allowance first (docs/how-to/how-to-save-statistics.md), "
+        f"then run the same command {again}"
+    )
 
 
 @fill_stats_app.command(
@@ -321,9 +341,13 @@ def open_engine(bedbase_config: str | Path):
     Returns:
         SQLAlchemy engine.
     """
-    os.environ["PGOPTIONS"] = READ_ONLY
-
     from bbconf import BedBaseAgent
+    from bbconf.bulk import limit_statements
+
+    limit_statements()
+    # Add to what the user set; replacing it lost their time limit
+    if READ_ONLY not in os.environ["PGOPTIONS"]:
+        os.environ["PGOPTIONS"] += f" {READ_ONLY}"
 
     return BedBaseAgent(str(bedbase_config), init_ml=False).config.db_engine.engine
 
@@ -530,8 +554,12 @@ def missing_ids(engine, genomes: Iterable[str] = DEFAULT_GENOMES.split(",")) -> 
 
 
 def save(
-    engine, results: Path, dry_run: bool = False, replace: bool = False
-) -> Counter:
+    engine,
+    results: Path,
+    dry_run: bool = False,
+    replace: bool = False,
+    after: str = "",
+) -> tuple[Counter, str | None]:
     """
     Write the results of ``run`` to the bed_stats table.
 
@@ -546,15 +574,24 @@ def save(
     were calculated with a reference, so that ``blank`` lasts. Files with more than
     MAX_PLOT_NUMBERS are left out.
 
+    The files are saved in the order of their ids, at most MAX_SAVE in one call.
+
     Args:
         engine: SQLAlchemy engine.
         results: The output folder of ``run``.
         dry_run: Only count, and write nothing.
         replace: Also update rows that already have statistics.
+        after: Only save files whose id comes after this one.
 
     Returns:
-        Number of files in each group.
+        Number of files in each group, and the id to continue after, or None if
+        no files are left.
+
+    Raises:
+        DatabaseBusy: bedbase.org stayed slow. Its ``last`` is the id to continue
+            after, or None if nothing was saved.
     """
+    from bbconf.bulk import gentle_batches
     from bbconf.db_utils import Bed, BedStats
     from sqlalchemy import bindparam, select, update
 
@@ -578,9 +615,11 @@ def save(
     now = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
     counts = Counter()
     examples = []
-    order = sorted(calculated)
-    for start in range(0, len(order), SAVE_BATCH):
-        ids = order[start : start + SAVE_BATCH]
+    left = [bed_id for bed_id in sorted(calculated) if bed_id > after]
+    order, left = left[:MAX_SAVE], left[MAX_SAVE:]
+    for ids in gentle_batches(
+        order, chars=lambda bed_id: len(json.dumps(calculated[bed_id]["plots"]))
+    ):
         with engine.connect() as conn:
             query = select(*stored_columns).where(table.c.id.in_(ids))
             stored = {row.id: row._mapping for row in conn.execute(query)}
@@ -614,8 +653,6 @@ def save(
             for row in mismatches:
                 error = "number of regions differs from the stored one"
                 f.write(json.dumps(_failure(row["id"], row["genome"], error)) + "\n")
-        if not to_write and not only_plots:
-            continue
         with writer.begin() as conn:
             for statement, rows, columns, name in (
                 (stmt, to_write, SAVED_COLUMNS, "saved"),
@@ -636,10 +673,13 @@ def save(
                     f.writelines(f"{row['id']}\n" for row in rows)
         counts["(written)"] += len(to_write)
         counts["(plot numbers written)"] += len(only_plots)
-        time.sleep(SAVE_PAUSE)
+        # With this id, a save that somebody stopped can be continued
+        _LOGGER.info(f"Finished the files up to {ids[-1]}")
     for row in examples:
         print(json.dumps(_database_values(row, SAVED_COLUMNS)))
-    return counts
+    if left:
+        counts["(left for the next run)"] = len(left)
+    return counts, order[-1] if left else None
 
 
 def _with_plots(row: dict, stored: dict | None) -> dict:
@@ -721,6 +761,7 @@ def blank(
     Returns:
         Number of files found and blanked.
     """
+    from bbconf.bulk import gentle_batches
     from bbconf.db_utils import BedStats
     from sqlalchemy import null, update
 
@@ -741,8 +782,7 @@ def blank(
         return counts
     ids = [row["id"] for row in rows]
     writer_engine = engine.execution_options(postgresql_readonly=False)
-    for start in range(0, len(ids), SAVE_BATCH):
-        batch = ids[start : start + SAVE_BATCH]
+    for batch in gentle_batches(ids):
         with writer_engine.begin() as conn:
             changed = conn.execute(
                 update(table)
@@ -752,7 +792,6 @@ def blank(
             if changed != len(batch):  # the exception rolls the batch back
                 raise RuntimeError(f"{changed} rows changed, expected {len(batch)}")
         counts["(blanked)"] += len(batch)
-        time.sleep(SAVE_PAUSE)
     return counts
 
 
@@ -771,6 +810,7 @@ def restore(engine, backup: Path, dry_run: bool = False) -> Counter:
     Returns:
         Number of files in each group.
     """
+    from bbconf.bulk import gentle_batches
     from bbconf.db_utils import BedStats
     from sqlalchemy import bindparam, select, update
 
@@ -791,9 +831,7 @@ def restore(engine, backup: Path, dry_run: bool = False) -> Counter:
     )
     counts = Counter()
     writer_engine = engine.execution_options(postgresql_readonly=False)
-    order = sorted(saved)
-    for start in range(0, len(order), SAVE_BATCH):
-        ids = order[start : start + SAVE_BATCH]
+    for ids in gentle_batches(sorted(saved)):
         with engine.connect() as conn:
             query = select(table.c.id).where(
                 table.c.id.in_(ids), table.c.gc_content.is_not(None)
@@ -816,7 +854,6 @@ def restore(engine, backup: Path, dry_run: bool = False) -> Counter:
             if changed != len(to_write):  # the exception rolls the batch back
                 raise RuntimeError(f"{changed} rows changed, expected {len(to_write)}")
         counts["(restored)"] += len(to_write)
-        time.sleep(SAVE_PAUSE)
     return counts
 
 
@@ -884,7 +921,7 @@ def nightly(
         record["computed"] = summary["calculated"]
         try:
             if save_results:
-                saved = save(engine, night)
+                saved, _ = save(engine, night)
                 record["written"] = saved["(written)"] + saved["(plot numbers written)"]
         finally:
             tonight = list(read_jsonl(night.glob("failures-*.jsonl")))

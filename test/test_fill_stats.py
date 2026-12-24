@@ -4,6 +4,7 @@ import gzip
 import json
 
 import pytest
+from bbconf import bulk
 from bbconf.models.bed_models import BedStatsModel
 from geniml.bbclient import BBClient
 from sqlalchemy import JSON
@@ -281,7 +282,7 @@ def test_restart_and_known_bad(references, tmp_path):
 
 
 @pytest.fixture
-def database():
+def database(monkeypatch):
     """An empty database, and a function that adds a file to it."""
     import datetime
 
@@ -291,6 +292,8 @@ def database():
     from sqlalchemy.ext.compiler import compiles
     from sqlalchemy.orm import Session
 
+    # Writing in batches asks bedbase.org how it is doing. The tests must not.
+    monkeypatch.setattr(bulk, "strain", lambda: None)
     compiles(JSONB, "sqlite")(lambda *_, **__: "JSON")
     # bed_metadata has a Postgres array column; the tests never read it
     compiles(ARRAY, "sqlite")(lambda *_, **__: "JSON")
@@ -396,7 +399,7 @@ def test_save_changes_only_empty_statistics(database, tmp_path):
     fill_stats.save(engine, results, dry_run=True)
     assert _dump(engine) == before
 
-    counts = fill_stats.save(engine, results)
+    counts, _ = fill_stats.save(engine, results)
     assert counts["(written)"] == 2
     after = _dump(engine)
     expected = {column: 3 for column in gtars_stats.STAT_COLUMNS}
@@ -410,10 +413,10 @@ def test_save_changes_only_empty_statistics(database, tmp_path):
     (saved,) = results.glob("saved-*.txt")
     assert saved.read_text() == "empty\nno_count\n"
 
-    assert fill_stats.save(engine, results)["(written)"] == 0
+    assert fill_stats.save(engine, results)[0]["(written)"] == 0
     assert _dump(engine) == after
 
-    assert fill_stats.save(engine, results, replace=True)["(written)"] == 1
+    assert fill_stats.save(engine, results, replace=True)[0]["(written)"] == 1
     assert _dump(engine)["bed_stats", "complete"]["exon_frequency"] == 3
 
 
@@ -430,14 +433,14 @@ def test_save_adds_only_the_plot_numbers_to_the_same_statistics(database, tmp_pa
     add("pig", genome="mm10", species="Sus scrofa")
     before = _dump(engine)
 
-    counts = fill_stats.save(engine, results)
+    counts, _ = fill_stats.save(engine, results)
     assert counts["(plot numbers written)"] == 1
     assert counts["(written)"] == 0
     before["bed_stats", "same"]["distributions"] = {"gc_histogram": [0, 5]}
     assert _dump(engine) == before
     (saved,) = results.glob("saved-plots-*.txt")
     assert saved.read_text() == "same\n"
-    assert fill_stats.save(engine, results)["(plot numbers written)"] == 0
+    assert fill_stats.save(engine, results)[0]["(plot numbers written)"] == 0
 
 
 def test_save_without_a_reference_never_replaces_better_numbers(database, tmp_path):
@@ -473,9 +476,43 @@ def test_save_leaves_out_plot_numbers_that_are_too_big(database, tmp_path, monke
     big["plots"]["gc_histogram"] = [0] * 1000
     path.write_text(f"{small}\n{json.dumps(big)}\n")
     monkeypatch.setattr(fill_stats, "MAX_PLOT_NUMBERS", 1000)
-    counts = fill_stats.save(engine, results)
+    counts, _ = fill_stats.save(engine, results)
     assert (counts["(written)"], counts["plot numbers too big"]) == (1, 1)
     assert _dump(engine)["bed_stats", "big"]["distributions"] is None
+
+
+def test_a_save_that_stopped_can_be_continued(database, tmp_path, monkeypatch):
+    engine, add = database
+    ids = ["a", "b", "c"]
+    for bed_id in ids:
+        add(bed_id)
+    results = tmp_path / "out"
+    _write_results(results, *ids)
+    before = _dump(engine)
+
+    # The API turns slow after the first batch, and a batch is one file
+    monkeypatch.setattr(bulk, "BATCH_CHARS", 1)
+    monkeypatch.setattr(bulk, "GIVE_UP_SECONDS", 0)
+    answers = iter([None, "took 9.5 s to answer"])
+    monkeypatch.setattr(bulk, "strain", lambda: next(answers))
+    with pytest.raises(bulk.DatabaseBusy) as err:
+        fill_stats.save(engine, results)
+    stopped = _dump(engine)
+    assert stopped["bed_stats", "a"]["gc_content"] == 0.1235
+    assert stopped == before | {("bed_stats", "a"): stopped["bed_stats", "a"]}
+
+    # The limit of one run stops the next part, after one more file
+    monkeypatch.setattr(bulk, "strain", lambda: None)
+    monkeypatch.setattr(fill_stats, "MAX_SAVE", 1)
+    counts, last = fill_stats.save(engine, results, after=err.value.last)
+    assert (counts["(written)"], counts["(left for the next run)"], last) == (1, 1, "b")
+    counts, last = fill_stats.save(engine, results, after=last)
+    assert (counts["(written)"], last) == (1, None)
+
+    # The same table as after a save without a stop
+    monkeypatch.setattr(fill_stats, "MAX_SAVE", 100)
+    counts, _ = fill_stats.save(engine, results)
+    assert (counts["same"], counts["(written)"]) == (3, 0)
 
 
 def test_save_rolls_back_a_batch_with_an_unknown_id(database, tmp_path, monkeypatch):

@@ -18,6 +18,7 @@ nav:
     - Upload GEO data: how-to/upload-geo-data.md
     - Upload BED from PEP: how-to/how-to-run-pep.md
     - Reindex vector store: how-to/how-to-reindex-db.md
+    - Save statistics: how-to/how-to-save-statistics.md
     - Generate UMAP: how-to/how-to-create-umap.md
     - Create BEDbase database: how-to/how-to-create-database.md
     - Create config file: /bedbase/how-to-configure/

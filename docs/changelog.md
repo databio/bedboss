@@ -3,14 +3,29 @@
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format.
 
 
-# [Unreleased]
+# [0.16.0] - 2026-12-24
 ## Changed:
 - The genome name of a BED file is found by ruling assemblies out: a file cannot be on an assembly if it uses a chromosome that the assembly does not have, or has a region past the end of one. If one assembly of the species is left, the file gets its name. If several are left, the submitted name picks one of them. Before, bedboss took the best-scoring human or mouse reference, which often named an mm10 file mm39, and gave no name when several versions of one assembly scored the same.
 - This works for 19 species instead of human and mouse only. The chromosome lengths come with the package (`bedboss/assembly_sizes.json`).
 - `standardize_genome_name` no longer takes a `reference_validator`.
+- Requires `bbconf>=0.20.0`.
+- Every command gives each database statement 60 seconds. To allow more, set `PGOPTIONS='-c statement_timeout=10min'`. `fill-stats` used to discard `PGOPTIONS`; now it adds to it.
+- `bedboss fill-stats save` saves at most 100,000 files in one run, prints how many are left, and continues with `--after <id>`. See [How to save statistics](how-to/how-to-save-statistics.md). It no longer prints "Missing before" and "Missing after", which read three whole tables twice.
+- `fill-stats` (`save`, `nightly`, `blank` and `restore`), `reindex`, `reindex-text`, the `qdrant` uploads and `snapshot new` ask bedbase.org for one file page before each batch. While that takes more than 3 seconds they wait, and after ten slow minutes they stop. `fill-stats` also pauses after each batch for as long as the batch took.
+- `reindex --purge` and `reindex-text --purge` work in small batches. They used to change all files in one statement.
+- `scripts/bigbed_backfill`: `save` has the same brake, and no longer has `--batch-size`.
+- `bedboss snapshot new` reads `bed` and `bed_metadata` from start to end, not row by row in random order, and logs the plan that really runs. The rows of the metadata file are no longer sorted by id. Each statement may take 30 minutes; there was no limit.
+- A plot number entry or BED set summary of more than 1,000,000 characters is refused, also by uploads. A `geo upload-all` run marks that file as failed and goes on.
 
 ## Added:
+- `bedboss fill-stats save --after`: continue a save that stopped.
 - GEO uploads also read the genome from the file name. For files of a whole series, which come without a genome, they read it from the GEO records of the series' samples.
+- `bedboss snapshot new` writes the metadata file a second time as gzipped TSV (`metadata_tsv`), for Excel, R, awk and pandas. Lists are joined with commas, and tabs, line breaks and double quotes are replaced.
+- The metadata files have a new last column, `bed_url`: the address to download each BED file from.
+- `bedboss snapshot new --publish` also uploads every file to `snapshot/latest/`, under names without a date that never change, such as `snapshot/latest/bedbase_metadata.tsv.gz`.
+
+## Fixed:
+- `scripts/bigbed_backfill`: `save` prints how many bigBed rows it inserted. Before, it printed a wrong number, such as -3. The rows themselves were saved correctly.
 
 # [0.15.0] - 2026-12-23
 ## Added:

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pandas as pd
 from bbconf.bbagent import BedBaseAgent
+from bbconf.bulk import wait_until_calm
 from bbconf.db_utils import Bed
 from bbconf.models.bed_models import VectorMetadata
 from qdrant_client.http.models import PointStruct
@@ -241,6 +242,7 @@ def _upsert_and_mark(
         bed_ids: Corresponding bed IDs to mark in the DB.
         flag_column: DB column to set True ('file_indexed' or 'indexed').
     """
+    wait_until_calm()
     operation_info = qd_client.upsert(
         collection_name=collection,
         points=points,

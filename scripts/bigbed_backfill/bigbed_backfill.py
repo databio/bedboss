@@ -68,9 +68,6 @@ BED_FILE_EXT = ".bed.gz"  # BBClient cache layout: <cache>/<id[0]>/<id[1]>/<id>.
 BED_FILE_URL = "https://api.bedbase.org/v1/objects/bed.{id}.bed_file/access/http/bytes"
 DOWNLOAD_TRIES = 3
 
-SAVE_BATCH = 500
-SAVE_PAUSE = 0.2  # seconds; the database also serves the live website
-
 READ_ONLY = "-c default_transaction_read_only=on"
 
 
@@ -115,6 +112,7 @@ def open_engine(bedbase_config: str | Path, read_only: bool):
     the three-phase split. ``read_only`` sets the Postgres transaction default so
     ``list`` cannot write by accident; ``save`` passes ``False``.
     """
+    from bbconf.bulk import limit_statements
     from sqlalchemy import create_engine
     from sqlalchemy.engine import URL
 
@@ -127,7 +125,11 @@ def open_engine(bedbase_config: str | Path, read_only: bool):
         port=int(db["port"]),
         database=db["database"],
     )
-    connect_args = {"options": READ_ONLY} if read_only else {}
+    limit_statements()
+    connect_args = {}
+    if read_only:
+        # Options given here hide PGOPTIONS, so they must include it
+        connect_args["options"] = f"{os.environ['PGOPTIONS']} {READ_ONLY}"
     return create_engine(
         url, pool_size=1, max_overflow=0, pool_pre_ping=True, connect_args=connect_args
     )
@@ -570,12 +572,11 @@ def save_command(
     ),
     results: Path = typer.Option(..., exists=True, help="The --out folder of `run`"),
     dry_run: bool = typer.Option(False, help="Only show what would be inserted"),
-    batch_size: int = typer.Option(SAVE_BATCH, min=1, help="Rows per transaction"),
 ):
     if not dry_run:
         refuse_if_locked()
     engine = open_engine(bedbase_config, read_only=dry_run)
-    counts = save(engine, results, dry_run, batch_size)
+    counts = save(engine, results, dry_run)
     for group, count in counts.items():
         print(f"{group}: {count:,}")
 
@@ -586,7 +587,7 @@ def refuse_if_locked() -> None:
         raise RuntimeError("PGOPTIONS says read-only. Unset it to save.")
 
 
-def save(engine, results: Path, dry_run: bool = False, batch_size: int = SAVE_BATCH):
+def save(engine, results: Path, dry_run: bool = False) -> Counter:
     """
     Insert one ``files`` row (``name='bigbed_file'``) per result built by ``run``.
 
@@ -597,6 +598,7 @@ def save(engine, results: Path, dry_run: bool = False, batch_size: int = SAVE_BA
     other column or table is touched — in particular ``processed`` and
     ``indexed`` are left exactly as they were.
     """
+    from bbconf.bulk import gentle_batches
     from bbconf.db_utils import Files
     from sqlalchemy import select
     from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -606,8 +608,7 @@ def save(engine, results: Path, dry_run: bool = False, batch_size: int = SAVE_BA
     order = sorted(rows)
     counts = Counter({"results": len(order)})
 
-    for start in range(0, len(order), batch_size):
-        ids = order[start : start + batch_size]
+    for ids in gentle_batches(order):
         with engine.connect() as conn:
             existing = set(
                 conn.scalars(
@@ -630,15 +631,17 @@ def save(engine, results: Path, dry_run: bool = False, batch_size: int = SAVE_BA
             }
             for i in fresh
         ]
-        # One multi-row VALUES insert (not executemany), so rowcount is the real
-        # number inserted; psycopg3 reports -1 for an executemany insert.
-        statement = pg_insert(table).values(values).on_conflict_do_nothing(
-            index_elements=["name", "bedfile_id"]
+        # One multi-row VALUES insert (not executemany). SQLAlchemy closes the cursor
+        # of an insert at once, and rowcount is then -1 unless it is asked to keep it.
+        statement = (
+            pg_insert(table)
+            .values(values)
+            .on_conflict_do_nothing(index_elements=["name", "bedfile_id"])
+            .execution_options(preserve_rowcount=True)
         )
         with engine.begin() as conn:
             inserted = conn.execute(statement).rowcount
         counts["(inserted)"] += inserted
-        time.sleep(SAVE_PAUSE)
     return counts
 
 
