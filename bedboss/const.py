@@ -43,6 +43,15 @@ BED_PEP_REGISTRY: str = "databio/allbeds:bedbase"
 # UMAP constants
 DB_QUERY_BATCH_SIZE: int = 5000
 UMAP_GENOME: str = "hg38"
+# The newest public export of the BEDbase catalog (see scripts/snapshot.py)
+LATEST_EXPORT_URL: str = (
+    "https://data2.bedbase.org/snapshot/latest/bedbase_{name}.parquet"
+)
+# ENCODE experiments with footprints measured in their own data
+ENCODE_FOOTPRINT_EXPERIMENTS_URL: str = (
+    "https://www.encodeproject.org/search/?type=Experiment"
+    "&files.output_type=footprints&field=accession&limit=all&format=json"
+)
 
 UMAP_PARQUET_COLUMNS: list[str] = [
     "id",

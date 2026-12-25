@@ -8,6 +8,7 @@ import joblib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import requests
 import seaborn as sns
 from bbconf import BedBaseAgent
 from pydantic import BaseModel, ConfigDict
@@ -16,7 +17,12 @@ from sklearn.decomposition import PCA
 from sklearn.manifold import TSNE
 from umap import UMAP
 
-from bedboss.const import PKG_NAME, UMAP_PARQUET_COLUMNS
+from bedboss.const import (
+    ENCODE_FOOTPRINT_EXPERIMENTS_URL,
+    LATEST_EXPORT_URL,
+    PKG_NAME,
+    UMAP_PARQUET_COLUMNS,
+)
 
 _LOGGER = logging.getLogger(PKG_NAME)
 
@@ -28,7 +34,6 @@ class umapReturn(BaseModel):
     dataframe: pd.DataFrame
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
-
 
 
 def save_umap_model(umap_model: UMAP | PCA | TSNE, model_path: str) -> None:
@@ -45,11 +50,85 @@ def save_umap_model(umap_model: UMAP | PCA | TSNE, model_path: str) -> None:
     _LOGGER.info(f"Model saved to {model_path}")
 
 
+def select_predicted(files: pd.DataFrame, measured: set[str]) -> pd.Series:
+    """
+    Mark ENCODE files of predicted binding sites (TRACE footprints and PWM matches).
+
+    ENCODE has hundreds of thousands of them: one file per motif and biosample.
+    BEDbase labels them DNase-seq or ATAC-seq, or gives no assay, like files of real
+    peaks. What sets them apart is their shape: regions as wide as a motif, in BED4
+    with at most two more columns. Footprints measured in an experiment's own data
+    have the same shape, so those experiments are passed in and kept.
+
+    Args:
+        files: BEDbase files, with the columns assay, bed_compliance,
+            global_sample_id, global_experiment_id and mean_region_width.
+        measured: Accessions of ENCODE experiments with measured footprints.
+
+    Returns:
+        Boolean Series with the index of files, True for a predicted file.
+    """
+
+    def accessions(ids) -> set[str]:
+        ids = ids if ids is not None else []
+        return {i.removeprefix("encode:") for i in ids if i.startswith("encode:")}
+
+    predicted = (
+        (files["mean_region_width"] < 25)
+        & files["bed_compliance"].isin(["bed4+0", "bed4+1", "bed4+2"])
+        & (files["assay"].isin(["DNase-seq", "ATAC-seq"]) | files["assay"].isna())
+    )
+    # Only the files that match so far: this part is slow on the whole catalog
+    rows = files[predicted]
+    predicted[predicted] = [
+        any(a.startswith("ENCFF") for a in accessions(sample))
+        and not accessions(experiment) & measured
+        for sample, experiment in zip(
+            rows["global_sample_id"], rows["global_experiment_id"]
+        )
+    ]
+    return predicted
+
+
+def fetch_predicted_ids() -> set[str]:
+    """
+    Get the ids of BED files with predicted binding sites (see select_predicted).
+
+    Reads the newest public export, so a file added after it is not in the answer.
+
+    Raises:
+        RuntimeError: If there are none, which means the rule no longer works.
+    """
+    columns = ["assay", "bed_compliance", "global_sample_id", "global_experiment_id"]
+    files = pd.read_parquet(
+        LATEST_EXPORT_URL.format(name="metadata"), columns=["id", *columns]
+    ).merge(
+        pd.read_parquet(
+            LATEST_EXPORT_URL.format(name="stats"), columns=["id", "mean_region_width"]
+        ),
+        on="id",
+    )
+    response = requests.get(
+        ENCODE_FOOTPRINT_EXPERIMENTS_URL,
+        headers={"Accept": "application/json"},
+        timeout=120,
+    )
+    response.raise_for_status()
+    measured = {experiment["accession"] for experiment in response.json()["@graph"]}
+
+    ids = set(files.loc[select_predicted(files, measured), "id"])
+    if not ids:
+        raise RuntimeError("No predicted files found: check select_predicted")
+    return ids
+
+
 # @lru_cache()
 # TODO: can we make this function cached, without using credentials as part of the cache key?
 def fetch_data(agent: BedBaseAgent) -> pd.DataFrame:
     """
     Fetch data from Qdrant collection and return it as a DataFrame.
+
+    Leaves out files of predicted binding sites (see select_predicted).
 
     Args:
         agent: BedBaseAgent instance containing Qdrant access details.
@@ -90,8 +169,10 @@ def fetch_data(agent: BedBaseAgent) -> pd.DataFrame:
     merged = payload_df.set_index("id")
 
     _LOGGER.info(f"Fetched {len(merged)} records from Qdrant.")
-    return merged
 
+    measured = merged[~merged.index.isin(fetch_predicted_ids())]
+    _LOGGER.info(f"Left out {len(merged) - len(measured)} files of predicted sites.")
+    return measured
 
 
 def save_df_as_json(df: pd.DataFrame, output_path: str) -> None:
@@ -185,7 +266,9 @@ def save_parquet(
         engine="pyarrow",
         compression="snappy",
     )
-    _LOGGER.info(f"Parquet saved to {parquet_path}: {len(out)} rows, {len(out.columns)} columns")
+    _LOGGER.info(
+        f"Parquet saved to {parquet_path}: {len(out)} rows, {len(out.columns)} columns"
+    )
 
 
 def create_umap(
