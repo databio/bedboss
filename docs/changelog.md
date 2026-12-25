@@ -3,6 +3,10 @@
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format.
 
 
+# [Unreleased]
+## Changed:
+- `download-umap` and `update-umap-metadata` leave out ENCODE's files of predicted binding sites (TRACE footprints and PWM matches), which were 80% of the hg38 UMAP. Footprints measured in an experiment stay. The files are found with the newest public export and ENCODE's list of footprint experiments, so both commands need internet access to those.
+
 # [0.16.0] - 2026-12-24
 ## Changed:
 - The genome name of a BED file is found by ruling assemblies out: a file cannot be on an assembly if it uses a chromosome that the assembly does not have, or has a region past the end of one. If one assembly of the species is left, the file gets its name. If several are left, the submitted name picks one of them. Before, bedboss took the best-scoring human or mouse reference, which often named an mm10 file mm39, and gave no name when several versions of one assembly scored the same.
