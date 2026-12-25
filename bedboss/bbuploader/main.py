@@ -32,12 +32,14 @@ from bedboss.bbuploader.utils import (
     build_gse_identifier,
     create_geo_sub_name,
     download_file,
+    find_series_assemblies,
     middle_underscored,
 )
 from bedboss.bedboss import run_all
 from bedboss.bedbuncher.bedbuncher import run_bedbuncher
 from bedboss.const import MAX_FILE_SIZE, UNDEFINED_REFERENCE_GENOME
 from bedboss.exceptions import BedBossException, QualityException
+from bedboss.genome_names import find_in_file_name
 from bedboss.refgenome_validator.main import ReferenceValidator
 from bedboss.skipper import Skipper
 from bedboss.utils import (
@@ -119,9 +121,7 @@ def upload_all(
     _LOGGER.info(f"BedBaseAgent initialized (ML enabled: {not lite})")
 
     if genome:
-        genome = standardize_genome_name(
-            genome, reference_validator=reference_validator
-        )
+        genome = standardize_genome_name(genome)
         _LOGGER.info(f"Filtering for genome: '{genome}'")
 
     pep_annotation_list = find_peps(
@@ -273,7 +273,10 @@ def process_pep_sample(
         return BedBossRequired(
             sample_name=bed_sample.sample_name,
             file_path=bed_sample.file_url,
-            ref_genome=UNDEFINED_REFERENCE_GENOME,
+            ref_genome=find_in_file_name(
+                bed_sample.get("file"), project_metadata.species_name
+            )
+            or UNDEFINED_REFERENCE_GENOME,
             type="bed",
             narrowpeak=False,
             pep=project_metadata,
@@ -307,11 +310,10 @@ def process_pep_sample(
         return BedBossRequired(
             sample_name=bed_sample.sample_name,
             file_path=bed_sample.file_url,
-            ref_genome=(
-                bed_sample.ref_genome.strip()
-                if bed_sample.ref_genome
-                else bed_sample.ref_genome
-            ),
+            ref_genome=find_in_file_name(
+                bed_sample.get("file"), project_metadata.species_name
+            )
+            or (bed_sample.ref_genome or "").strip(),
             type=file_type,
             narrowpeak=is_narrowpeak,
             pep=project_metadata,
@@ -582,9 +584,7 @@ def _upload_gse(
     if isinstance(bedbase_config, str):
         bedbase_config = BedBaseAgent(config=bedbase_config)
     if genome:
-        genome = standardize_genome_name(
-            genome, reference_validator=reference_validator
-        )
+        genome = standardize_genome_name(genome)
 
     gse_id = build_gse_identifier(gse, geo_tag)
 
@@ -625,6 +625,7 @@ def _upload_gse(
     else:
         stop_pipeline = False
 
+    study = None  # assemblies in the records of the series, read when needed
     for counter, project_sample in enumerate(project.samples):
         _LOGGER.info(f">> Processing {counter + 1} / {total_sample_number}")
         sample_gsm = project_sample.get("sample_geo_accession", "").lower()
@@ -756,12 +757,19 @@ def _upload_gse(
 
         try:
             original_genome = required_metadata.ref_genome
+            # Files of a whole series come without a genome; its samples may have one
+            if (
+                study is None
+                and geo_tag == "series"
+                and original_genome == UNDEFINED_REFERENCE_GENOME
+            ):
+                study = find_series_assemblies(gse)
             # This code will standardize or predict genome if not provided
             required_metadata.ref_genome = standardize_genome_name(
                 required_metadata.ref_genome,
                 file_abs_path,
-                reference_validator=reference_validator,
                 species=required_metadata.pep.species_name,
+                study=study or (),
             )
             if original_genome != required_metadata.ref_genome:
                 _LOGGER.info(

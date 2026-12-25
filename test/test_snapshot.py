@@ -1,5 +1,6 @@
 """Snapshot exports: data errors nobody would notice. No server is needed."""
 
+import gzip
 import uuid
 
 import pyarrow as pa
@@ -173,3 +174,49 @@ def test_embeddings_refuse_missing_vectors(client, ids, tmp_path):
     missing = [uuid.uuid4().hex for _ in range(100)]  # about 2%
     with pytest.raises(RuntimeError, match="partial artifact"):
         _build(client, tmp_path, [(i, True) for i in ids + missing])
+
+
+def test_tsv_keeps_every_value_in_its_column(tmp_path):
+    ids = ["025632a0aad9b01543f6415c471995bd", "ffee00000000000000000000000000aa"]
+    schema = pa.schema(
+        [
+            ("id", pa.string()),
+            ("name", pa.string()),
+            ("indexed", pa.bool_()),
+            ("global_sample_id", pa.list_(pa.string())),
+            ("tissue", pa.string()),
+            ("bed_url", pa.string()),
+        ]
+    )
+    rows = [
+        (ids[0], 'a\tb\r\n"c"', True, ["geo:gsm1", "geo:gsm2"], None),
+        (ids[1], None, None, None, "liver"),
+    ]
+    parquet, tsv = tmp_path / "m.parquet", tmp_path / "m.tsv.gz"
+    snapshot.write_parquet_batches(parquet, schema, snapshot.add_bed_url([rows]))
+    assert snapshot.write_metadata_tsv(parquet, tsv) == 2
+
+    with gzip.open(tsv, "rt", newline="") as f:
+        lines = [line.split("\t") for line in f.read().removesuffix("\n").split("\n")]
+    files = "https://data2.bedbase.org/files"
+    assert lines == [
+        schema.names,
+        [
+            ids[0],
+            "a b 'c'",
+            "true",
+            "geo:gsm1,geo:gsm2",
+            "",
+            f"{files}/0/2/{ids[0]}.bed.gz",
+        ],
+        [ids[1], "", "", "", "liver", f"{files}/f/f/{ids[1]}.bed.gz"],
+    ]
+
+
+def test_latest_names_never_change():
+    """bedhost sends people to these addresses (BULK_FILE_URL in its const.py)."""
+    names = ["bedbase_metadata_2027_01_01.tsv.gz", "manifest_2027_01_01.json"]
+    assert [snapshot.latest_name(name, "2027_01_01") for name in names] == [
+        "bedbase_metadata.tsv.gz",
+        "manifest.json",
+    ]

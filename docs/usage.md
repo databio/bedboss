@@ -782,7 +782,11 @@ Here you can see the command-line usage instructions for the main bedboss comman
 │ *  --bedbase-config                  <str>   Path to the bedbase config file │
 │                                              [required]                      │
 │    --purge             --no-purge    <bool>  Purge existing index before     │
-│                                              reindexing                      │
+│                                              reindexing. To continue a       │
+│                                              reindex that stopped, run it    │
+│                                              again without --purge, or with  │
+│                                              it if the purge itself did not  │
+│                                              finish                          │
 │                                              [default: no-purge]             │
 │    --batch                           <int>   Number of items to upload in    │
 │                                              one batch                       │
@@ -803,7 +807,11 @@ Here you can see the command-line usage instructions for the main bedboss comman
 │ *  --bedbase-config                  <str>   Path to the bedbase config file │
 │                                              [required]                      │
 │    --purge             --no-purge    <bool>  Purge existing index before     │
-│                                              reindexing                      │
+│                                              reindexing. To continue a       │
+│                                              reindex that stopped, run it    │
+│                                              again without --purge, or with  │
+│                                              it if the purge itself did not  │
+│                                              finish                          │
 │                                              [default: no-purge]             │
 │    --batch                           <int>   Number of items to upload in    │
 │                                              one batch                       │
@@ -1061,6 +1069,10 @@ Here you can see the command-line usage instructions for the main bedboss comman
 │    --replace           --no-replace    <bool>  Also overwrite statistics     │
 │                                                that are already stored       │
 │                                                [default: no-replace]         │
+│    --after                             <str>   Continue after this id. One   │
+│                                                run saves at most 100,000     │
+│                                                files, and prints the id to   │
+│                                                continue after                │
 │    --help                              <bool>  Show this message and exit.   │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 

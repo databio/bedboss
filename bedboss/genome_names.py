@@ -2,12 +2,17 @@
 Decide which genome name a BED file gets.
 
 Three things can tell: the name it was submitted with, the species of its sample,
-and the reference its chromosomes fit. BEDbase compares files with human and mouse
-references only, and most animals and plants have a chr1 to chr5 that fits inside
-the human ones, so a fit says little about a file of another species.
+and its chromosomes. A file cannot be on an assembly if it uses a chromosome that
+the assembly does not have, or has a region past the end of one. That often leaves
+a single assembly of the species. When it leaves several, the submitted name picks
+one of them.
 """
 
+import json
 import re
+from collections.abc import Iterable
+from functools import cache
+from pathlib import Path
 
 from bedboss.const import UNDEFINED_REFERENCE_GENOME
 
@@ -25,6 +30,7 @@ ASSEMBLIES = {
     "hg18": (HUMAN, r"ncbi[ _]?36"),
     "hg19": (HUMAN, r"grch37|hs37d5"),
     "hg38": (HUMAN, r"grch38"),
+    "hs1": (HUMAN, r"(t2t[ _-]?)?chm13(?![ _-]?v?1)([ _-]?v?2(\.0)?)?"),
     "mm9": (MOUSE, r"grcm37|ncbim37"),
     "mm10": (MOUSE, r"grcm38"),
     "mm39": (MOUSE, r"grcm39"),
@@ -36,6 +42,7 @@ ASSEMBLIES = {
     "danrer7": ("danio rerio", r"zv9"),
     "danrer10": ("danio rerio", r"grcz10|zv10"),
     "danrer11": ("danio rerio", r"grcz\.?11"),
+    "susscr2": ("sus scrofa", r"s(us)?[ _]?scrofa[ _]?9\.2"),
     "susscr3": ("sus scrofa", r"s(us)?[ _]?scrofa[ _]?10\.2"),
     "susscr11": ("sus scrofa", r"s(us)?[ _]?scrofa[ _]?11(\.1)?|susscr11\.1"),
     "bostau4": ("bos taurus", r"btau[ _]?4\.0"),
@@ -56,16 +63,20 @@ ASSEMBLIES = {
     "caljac3": ("callithrix jacchus", r"caljac3\.2"),
     "caljac4": ("callithrix jacchus", r"caljac4"),
     "chlsab2": ("chlorocebus", r"chlsab1\.1"),
+    "pantro2": ("pan troglodytes", r"pantro2"),
     "pantro3": ("pan troglodytes", r"pantro2\.1\.3"),
     "pantro4": ("pan troglodytes", r"pantro2\.1\.4"),
     "pantro5": ("pan troglodytes", r"pan[ _]tro[ _]3\.0"),
     "pantro6": ("pan troglodytes", r"clint[ _]ptrv2"),
     "nleu3": ("nomascus", r"nleu3\.0"),
+    "canfam2": ("canis", r"broadd2"),
     "canfam3": ("canis", r"canfam[ _]?3\.1"),
+    "canfam4": ("canis", r"uu_cfam_gsd_1\.0"),
     "mondom5": ("monodelphis", r"mondom5"),
     "orylat2": ("oryzias", r"orylat2"),
     "dm3": ("drosophila melanogaster", r"bdgp5|dmel[ _]?r5(\.\d+)?"),
     "dm6": ("drosophila melanogaster", r"bdgp6|dmel[ _]?r6(\.\d+)?"),
+    "ce6": ("caenorhabditis elegans", r"ws190"),
     "ce10": ("caenorhabditis elegans", r"wbcel215"),
     "ce11": ("caenorhabditis elegans", r"wbcel235"),
     "saccer1": ("saccharomyces cerevisiae", r"saccer1"),
@@ -100,6 +111,101 @@ def find_assemblies(text: str | None) -> list[str]:
     return [name for name, pattern in _PATTERNS.items() if pattern.search(text)]
 
 
+def _is_from(name: str, species: str) -> bool:
+    """Whether the assembly is one of this species (lower case)."""
+    return bool(species) and bool(re.search(ASSEMBLIES[name][0], species))
+
+
+def find_in_file_name(file_name: str | None, species: str | None) -> str | None:
+    """
+    Read the genome from a file name such as ``GSE1_H3K4me3_hg19_peaks.bed.gz``.
+
+    Args:
+        file_name: Name of the file.
+        species: Species of the sample. Without it a name proves little: ``gal4``
+            is a chicken genome and also a yeast protein.
+
+    Returns:
+        The assembly, or None if the name does not mention exactly one of the species.
+    """
+    file_name = file_name or ""
+    species = (species or "").strip().lower()
+    named = {
+        *find_assemblies(file_name),
+        *find_assemblies(re.sub(r"[_\-.]+", " ", file_name)),
+    }
+    named = [name for name in named if _is_from(name, species)]
+    return named[0] if len(named) == 1 else None
+
+
+@cache
+def _assembly_sizes() -> dict[str, dict[str, int]]:
+    """
+    Chromosome lengths of the assemblies, by the names ``_chromosome`` gives.
+
+    From the UCSC chrom.sizes files, whole chromosomes only. The RefSeq and
+    GenBank names in it are those of refgenie, matched by length. tair9, macfas5,
+    macfas6 and hs1 are not in it.
+    """
+    path = Path(__file__).with_name("assembly_sizes.json")
+    return json.loads(path.read_text())
+
+
+def _chromosome(name: str) -> str:
+    """One spelling for ``chr1`` and ``1``, and for ``chrM`` and ``MT``."""
+    name = re.sub(r"^chr(?=.)", "", name.lower())
+    if name in ("m", "mito", "mtdna", "mitochondrion_genome", "mitochondrial"):
+        return "mt"
+    return name
+
+
+def fitting_assemblies(
+    max_ends: dict[str, int],
+    species: str | None = None,
+    named: Iterable[str] = (),
+) -> list[str]:
+    """
+    List the assemblies that a BED file can be on.
+
+    Args:
+        max_ends: Largest region end on each chromosome of the file.
+        species: Species of the sample. Only its assemblies are tried, or all of
+            them if it is not known.
+        named: Assemblies to try as well, of any species.
+
+    Returns:
+        The assemblies that have all chromosomes of the file, without a region
+        past the end of one. Names that no tried assembly has, such as
+        ``chrUn_KI270742v1``, are left out of account.
+    """
+    species = (species or "").strip().lower()
+    known = species and not re.search(NO_SPECIES, species)
+    sizes = {
+        name: lengths
+        for name, lengths in _assembly_sizes().items()
+        if not known or name in named or _is_from(name, species)
+    }
+    ends = {}
+    for chromosome, end in max_ends.items():
+        chromosome = _chromosome(chromosome)
+        if any(chromosome in lengths for lengths in sizes.values()):
+            ends[chromosome] = max(end, ends.get(chromosome, 0))
+    if not ends:
+        return []
+    # Some programs widen regions a little past the end of a chromosome
+    for margin in (0, 1000):
+        fits = [
+            name
+            for name, lengths in sizes.items()
+            if all(
+                end <= lengths.get(c, -margin - 1) + margin for c, end in ends.items()
+            )
+        ]
+        if fits:
+            return fits
+    return []
+
+
 def is_other_species(species: str | None) -> bool:
     """
     Whether the species is known and is neither human nor mouse.
@@ -120,7 +226,8 @@ def is_other_species(species: str | None) -> bool:
 def choose_genome(
     submitted: str | None,
     species: str | None = None,
-    predicted: str | None = None,
+    max_ends: dict[str, int] | None = None,
+    study: Iterable[str] = (),
 ) -> str:
     """
     Decide the genome name of a file.
@@ -130,8 +237,10 @@ def choose_genome(
     Args:
         submitted: Genome name as submitted.
         species: Species of the sample, if known.
-        predicted: Human or mouse genome that the file fits, from
-            ``ReferenceValidator.predict``.
+        max_ends: Largest region end on each chromosome of the file. Without it,
+            only the submitted name and the species count.
+        study: Assemblies that the records of the whole study mention. One counts
+            only if the file fits it, and if ``submitted`` does not decide.
 
     Returns:
         Genome name, or ``undefined`` if nothing tells it.
@@ -140,27 +249,32 @@ def choose_genome(
     other_species = is_other_species(species)
     named = find_assemblies(submitted)
     # "galgal6,susscr11,bostau9" describes a whole study; this sample is one of them
-    of_species = [n for n in named if species and re.search(ASSEMBLIES[n][0], species)]
-    choice = of_species or named
-    only = choice[0] if len(choice) == 1 else None
-
-    if only and ASSEMBLIES[only][0] not in (HUMAN, MOUSE):
-        # The references cannot confirm or refute it. Human and mouse samples are
-        # the exception: they do have references.
-        if other_species or not predicted:
-            return only
-    if predicted and (not other_species or predicted in named):
-        return predicted
-    if only and not other_species:
-        return only
-    if named:
-        return UNDEFINED_REFERENCE_GENOME
+    named = [name for name in named if _is_from(name, species)] or named
+    only = named[0] if len(named) == 1 else None
 
     # An assembly that is not in the list, or a digest. All have a digit, and a
     # longer text is a sentence about the methods.
-    submitted = submitted.lower() if isinstance(submitted, str) else ""
-    submitted = " ".join(submitted.split())  # GEO has no-break spaces
-    if 10 < len(submitted) <= 40 and re.search(r"\d", submitted):
-        if not re.search(TOOLS, submitted):
-            return submitted
+    text = submitted.lower() if isinstance(submitted, str) else ""
+    text = " ".join(text.split())  # GEO has no-break spaces
+    unlisted = (
+        not named
+        and len(text) <= 40
+        and re.search(r"\d", text)
+        and not re.search(TOOLS, text)
+    )
+
+    if only and only not in _assembly_sizes():
+        return only  # there is nothing to compare the file with
+    fits = fitting_assemblies(max_ends, species, named) if max_ends else []
+    if len(fits) == 1 and not (unlisted and other_species):
+        return fits[0]
+    if fits:
+        for names in (named, study):
+            possible = {name for name in names if name in fits}
+            if len(possible) == 1:
+                return possible.pop()
+    elif only and not (other_species and ASSEMBLIES[only][0] in (HUMAN, MOUSE)):
+        return only
+    if unlisted and len(text) > 10:
+        return text
     return UNDEFINED_REFERENCE_GENOME

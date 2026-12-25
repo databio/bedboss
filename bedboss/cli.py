@@ -1,4 +1,5 @@
 import os
+import sys
 from importlib.metadata import version as _pkg_version
 
 import logmuse
@@ -17,6 +18,11 @@ from bedboss.typer_options import REFERENCES_OPTION
 # commented and made new const here, because it speeds up help function,
 # from bbconf.const import DEFAULT_LICENSE
 DEFAULT_LICENSE = "DUO:0000042"
+
+PURGE_HELP = (
+    "Purge existing index before reindexing. To continue a reindex that stopped, "
+    "run it again without --purge, or with it if the purge itself did not finish"
+)
 
 app = typer.Typer(pretty_exceptions_short=False, pretty_exceptions_show_locals=False)
 
@@ -513,7 +519,7 @@ def reindex(
         file_okay=True,
         readable=True,
     ),
-    purge: bool = typer.Option(False, help="Purge existing index before reindexing"),
+    purge: bool = typer.Option(False, help=PURGE_HELP),
     batch: int = typer.Option(1000, help="Number of items to upload in one batch"),
 ):
     from bedboss.qdrant_index.qdrant_index import add_to_qdrant
@@ -530,7 +536,7 @@ def reindex_text(
         file_okay=True,
         readable=True,
     ),
-    purge: bool = typer.Option(False, help="Purge existing index before reindexing"),
+    purge: bool = typer.Option(False, help=PURGE_HELP),
     batch: int = typer.Option(1000, help="Number of items to upload in one batch"),
 ):
     from bedboss.qdrant_index.qdrant_index import reindex_semantic_search
@@ -874,6 +880,12 @@ def common(
     logmuse.init_logger(
         "", make_root=True, verbosity=verbosity, devmode=logdev, silent=silent
     )
+
+    # Help needs no database, and must not wait until bbconf is imported
+    if "--help" not in sys.argv:
+        from bbconf.bulk import limit_statements
+
+        limit_statements()
 
 
 app.add_typer(app_bbuploader, name="geo")

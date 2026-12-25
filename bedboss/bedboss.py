@@ -125,6 +125,7 @@ def run_all(
         raise BedBossException("Incorrect bedbase_config type. Exiting...")
 
     species = species or (other_metadata or {}).get("species_name")
+    submitted_genome = genome
     genome = standardize_genome_name(genome, species=species)
 
     _LOGGER.info(f"Input file = '{input_file}'")
@@ -200,9 +201,12 @@ def run_all(
                 f"Predicted genome: {predicted_alias} (digest: {predicted_digest})"
             )
 
-    # Genome recorded in the classification. The prediction counts only if it was
-    # chosen: a rat file also fits the mouse chromosomes.
-    genome_alias = choose_genome(genome, species, predicted_alias)
+    # Genome recorded in the classification. The best reference counts only if it
+    # is of that genome: a rat file also fits the mouse chromosomes.
+    max_ends = (
+        bed_metadata.bed_object.get_max_end_per_chr() if validate_reference else None
+    )
+    genome_alias = choose_genome(submitted_genome, species, max_ends)
     if genome_alias == predicted_alias:
         genome_digest = predicted_digest
     else:
