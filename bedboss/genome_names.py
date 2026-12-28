@@ -8,11 +8,9 @@ a single assembly of the species. When it leaves several, the submitted name pic
 one of them.
 """
 
-import json
 import re
 from collections.abc import Iterable
 from functools import cache
-from pathlib import Path
 
 from bedboss.const import UNDEFINED_REFERENCE_GENOME
 
@@ -143,12 +141,15 @@ def _assembly_sizes() -> dict[str, dict[str, int]]:
     """
     Chromosome lengths of the assemblies, by the names ``_chromosome`` gives.
 
-    From the UCSC chrom.sizes files, whole chromosomes only. The RefSeq and
-    GenBank names in it are those of refgenie, matched by length. tair9, macfas5,
-    macfas6 and hs1 are not in it.
+    Empty: the bundled ``assembly_sizes.json`` was removed in favour of refgenie
+    as the single source of reference-genome data. Without it there is no
+    chromosome-fit cross-check here, so ``choose_genome`` names a file from its
+    submitted name + species only; fit-based identification now comes from the
+    reference-genome validator, which compares the file against every refgenie
+    genome. See the TODO in ``refgenome_validator/const.py`` for the assemblies
+    that still need adding to refgenie before they can be identified again.
     """
-    path = Path(__file__).with_name("assembly_sizes.json")
-    return json.loads(path.read_text())
+    return {}
 
 
 def _chromosome(name: str) -> str:

@@ -275,6 +275,41 @@ def chrom_sizes_for_digest(
     return None
 
 
+def alias_for_digest(
+    digest: str,
+    genome_models: list[GenomeModel] | None = None,
+) -> str | None:
+    """
+    Return a genome's refgenie alias by its seqcol (refget) digest.
+
+    Companion to :func:`chrom_sizes_for_digest`. When the reference-genome
+    validator predicts a digest that is not in the curated human/mouse
+    ``GENOME_FILES`` label map, this supplies the genome's refgenie alias
+    (e.g. ``bAmaOch1.hap1``) as its name instead, so any refgenie genome can be
+    labelled and have its bigBed built.
+
+    Args:
+        digest: The seqcol digest of the reference genome.
+        genome_models: Optional list of already-loaded GenomeModels (e.g. a live
+            ``ReferenceValidator.genome_models``) to reuse directly. If omitted,
+            the shared cached seqcol data is used.
+
+    Returns:
+        The refgenie alias, or ``None`` if the digest is not present in the
+        loaded data.
+    """
+    if genome_models is not None:
+        for genome_model in genome_models:
+            if genome_model.genome_digest == digest:
+                return genome_model.genome_alias
+        return None
+
+    for genome in _load_genomes_cached().genomes:
+        if genome.digest == digest:
+            return genome.genome
+    return None
+
+
 def chrom_sizes_dict_for(
     genome_alias: str,
     genome_models: list[GenomeModel] | None = None,

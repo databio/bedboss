@@ -194,7 +194,8 @@ def run_all(
             bedfile=bed_metadata.bed_object, concise=True
         )
         predicted_alias, predicted_digest = predict_from_compatibility_resutlts(
-            ref_valid_stats
+            ref_valid_stats,
+            genome_models=reference_genome_validator.genome_models,
         )
         if predicted_alias and predicted_digest:
             _LOGGER.info(
@@ -211,6 +212,13 @@ def run_all(
         genome_digest = predicted_digest
     else:
         genome_digest = get_genome_digest(genome_alias)
+        # choose_genome names only the curated assemblies (human/mouse + the
+        # bundled list). When it cannot resolve a digest but refgenie made a
+        # confident prediction, trust refgenie for both the digest (which drives
+        # bigBed and is stored in the classification) and the label.
+        if genome_digest is None and predicted_digest is not None:
+            genome_digest = predicted_digest
+            genome_alias = predicted_alias
 
     # Build the bigBed once, against that digest.
     bigbed_digest = genome_digest

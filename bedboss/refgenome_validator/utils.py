@@ -1,11 +1,12 @@
 import logging
 import subprocess
-from typing import Any
 
 from gtars.models import RegionSet as GRegionSet
 
 from bedboss.refgenome_validator.const import GENOME_FILES
+from bedboss.refgenome_validator.genome_model import GenomeModel
 from bedboss.refgenome_validator.models import CompatibilityConcise
+from bedboss.refgenome_validator.refgenie_chrom_sizes import alias_for_digest
 
 _LOGGER = logging.getLogger("bedboss")
 
@@ -89,7 +90,32 @@ def parse_IGD_output(output_str) -> list[dict] | None:
 
 def predict_from_compatibility_resutlts(
     compatibility_stats: dict[str, CompatibilityConcise],
-) -> tuple[str | Any, str]:
+    genome_models: list[GenomeModel] | None = None,
+) -> tuple[str | None, str | None]:
+    """
+    Pick the best-matching reference genome and return its ``(label, digest)``.
+
+    The compatibility stats are keyed by seqcol digest (computed against every
+    refgenie genome the validator loaded), so the chosen ``best_digest`` is a
+    real refgenie digest for any species. The label is the curated UCSC name
+    from ``GENOME_FILES`` when one exists (e.g. ``hg38``), otherwise the genome's
+    refgenie alias (e.g. ``bAmaOch1.hap1``). Either way the digest is always
+    returned so it can drive bigBed and be stored in the classification.
+
+    Args:
+        compatibility_stats: Per-genome compatibility, keyed by seqcol digest.
+        genome_models: Optional already-loaded GenomeModels to resolve the
+            refgenie alias from; falls back to the shared cached seqcol data.
+
+    Returns:
+        ``(label, digest)`` for the best genome, or ``(None, None)`` when there
+        is no confident prediction.
+    """
+
+    def label_for(digest: str) -> str | None:
+        # Curated UCSC label first (hg38, ...); else the refgenie alias.
+        return GENOME_FILES.get(digest) or alias_for_digest(digest, genome_models)
+
     tier1_genomes: list[tuple[str, CompatibilityConcise]] = [
         (genome, prediction)
         for genome, prediction in compatibility_stats.items()
@@ -108,10 +134,7 @@ def predict_from_compatibility_resutlts(
                 "No tier 1 genomes found, using single tier 2 genome as fallback"
             )
             best_digest = tier2_genomes[0][0]
-            genome_id = GENOME_FILES.get(best_digest)
-            if genome_id is None:
-                return None, None
-            return genome_id, best_digest
+            return label_for(best_digest), best_digest
         return None, None
 
     tier1_genomes.sort(
@@ -124,7 +147,4 @@ def predict_from_compatibility_resutlts(
     )
 
     best_digest = tier1_genomes[0][0]
-    genome_id = GENOME_FILES.get(best_digest)
-    if genome_id is None:
-        return None, None
-    return genome_id, best_digest
+    return label_for(best_digest), best_digest

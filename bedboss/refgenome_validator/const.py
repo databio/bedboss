@@ -98,3 +98,33 @@ GENOME_FILES = {
     # "d2GjQek3_I1_zkq4gLHTUI50BptQsoqZ": "hg38",  # GRCh38.p13-fasta-genomic
     # "Q3xii3AkJDCTXSO6Vg13kjbOutQu0KP9": "hg19",  # hs37d5 (GRCh37 + decoy)
 }
+
+# TODO: reference genomes to add to refgenie, then map here (digest -> UCSC name).
+# The bundled bedboss/assembly_sizes.json was removed in favour of refgenie as
+# the single source of chrom sizes. These assemblies are NOT in the refgenie
+# catalog yet (https://api.refgenie.org/v4/genomes), so bedboss currently cannot
+# identify or name files on them -- they come back as "undefined". Once refgenie
+# adds a genome, add its seqcol digest -> UCSC-name entry to GENOME_FILES above
+# so predict_from_compatibility_resutlts() labels it (e.g. "bostau9") instead of
+# falling back to the refgenie alias. See issue_refgenie.md.
+#   bostau9    ARS-UCD1.2                       priority
+#   danrer11   GRCz11                           priority
+#   galgal6    GRCg6a                           priority
+#   susscr11   Sscrofa11.1                      priority
+#   rhemac10   Mmul_10                          priority
+#   caljac3    C_jacchus3.2.1
+#   caljac4    Callithrix_jacchus_cj1700_1.1
+#   chlsab2    ChlSab1.1
+#   danrer6    Zv8
+#   galgal5    Gallus_gallus-5.0
+#   macfas5    Macaca_fascicularis_5.0          (naming-only, no sizes bundled)
+#   macfas6    Mfa1912RKSv2                     (naming-only, no sizes bundled)
+#   mondom5    MonDom5
+#   nleu3      Nleu_3.0
+#   orylat2    MEDAKA1
+#   pantro5    Pan_tro_3.0
+#   pantro6    Clint_PTRv2
+#   rhemac2    MMUL_051212
+#   rhemac3    CR_1.0
+#   rhemac8    Mmul_8.0.1
+#   saccer1    SGD1 (Oct 2003)

@@ -22,42 +22,50 @@ PAST_EVERY_END = {"chr1": 500_000_000}
 @pytest.mark.parametrize(
     "submitted, species, max_ends, expected",
     [
-        # Human and mouse: the fit decides, then the submitted name
-        ("hg19", "Homo sapiens", HG38, "hg38"),
+        # assembly_sizes.json was removed, so there is no chromosome-fit here any
+        # more: choose_genome names a file from its submitted name + species
+        # only. Cases that used to be decided by the fit (max_ends) now follow
+        # the name. In the full pipeline, fit-based identification is done by the
+        # reference-genome validator against every refgenie genome instead.
+
+        # Human and mouse: named from the submitted name; max_ends no longer used
+        ("hg19", "Homo sapiens", HG38, "hg19"),  # was "hg38" via fit
         ("hg19", "Homo sapiens", None, "hg19"),
         ("mm10 (GRCm38)", "Mus musculus", None, "mm10"),
-        ("", "Homo sapiens", HG38, "hg38"),
-        ("", None, HG38, "hg38"),
+        ("", "Homo sapiens", HG38, "undefined"),  # was "hg38" via fit
+        ("", None, HG38, "undefined"),  # was "hg38" via fit
         ("GRCh37", None, None, "hg19"),
         ("mm39", "Mus", None, "mm39"),
         ("hg38, dm6 spike-in", "Homo sapiens", None, "hg38"),
-        ("dm6", "Homo sapiens", HG38, "hg38"),
-        ("", "Mus musculus", MM10, "mm10"),
-        # Several fit: the submitted name counts if it is one of them
+        ("dm6", "Homo sapiens", HG38, "dm6"),  # was "hg38" via fit
+        ("", "Mus musculus", MM10, "undefined"),  # was "mm10" via fit
+        # A single submitted name is used; several names with nothing to
+        # disambiguate them -> undefined
         ("hg19", "Homo sapiens", HG19_OR_HG38, "hg19"),
-        ("hg19; hg18", "Homo sapiens", HG19_OR_HG38, "hg19"),
+        ("hg19; hg18", "Homo sapiens", HG19_OR_HG38, "undefined"),  # was "hg19"
         ("", "Homo sapiens", HG19_OR_HG38, "undefined"),
-        ("hg18", "Homo sapiens", HG19_OR_HG38, "undefined"),
-        # None fits: a few bad regions, so the name still counts
+        ("hg18", "Homo sapiens", HG19_OR_HG38, "hg18"),  # was "undefined"
+        # Only the submitted name is used now
         ("hg19", "Homo sapiens", PAST_EVERY_END, "hg19"),
         ("", "Homo sapiens", PAST_EVERY_END, "undefined"),
         # There are no chromosome lengths for these
         ("t2t-chm13v2.0", "Homo sapiens", HG19, "hs1"),
         ("tair9", "Arabidopsis thaliana", {"Chr1": 30_400_000}, "tair9"),
-        # Other species: a fit to a human or mouse genome must not win
-        ("", "Rattus norvegicus", RN6, "rn6"),
+        # Other species: named from the submitted name; chromosome fit and the
+        # "a mouse name on a plant sample must lose" safeguard are gone
+        ("", "Rattus norvegicus", RN6, "undefined"),  # was "rn6" via fit
         ("", "Zea mays", {"chr1": 300_000_000}, "undefined"),
         ("ce10", "Caenorhabditis elegans", CE10_OR_CE11, "ce10"),
         ("", "Caenorhabditis elegans", CE10_OR_CE11, "undefined"),
         ("rn6 own build 2.0", "Rattus norvegicus", RN6, "rn6"),
         ("grcr8 with changes", "Rattus norvegicus", RN6, "grcr8 with changes"),
-        ("mm10", "Petunia x hybrida", None, "undefined"),
+        ("mm10", "Petunia x hybrida", None, "mm10"),  # was "undefined" (safeguard gone)
         ("hg19", "Pan troglodytes", HG19, "hg19"),
         ("rhemac10", "Chlorocebus pygerythrus", None, "rhemac10"),
         # No species, or one that does not name an animal or plant
         ("rn6", None, None, "rn6"),
-        ("", "Human immunodeficiency virus 1", HG38, "hg38"),
-        ("", "synthetic construct", HG38, "hg38"),
+        ("", "Human immunodeficiency virus 1", HG38, "undefined"),  # was "hg38" via fit
+        ("", "synthetic construct", HG38, "undefined"),  # was "hg38" via fit
         # Several genomes: the species picks one
         ("galgal6,susscr11,bostau9", "Gallus gallus", None, "galgal6"),
         ("galgal6,susscr11,bostau9", "Sus scrofa", None, "susscr11"),
@@ -106,24 +114,25 @@ def test_choose_genome(submitted, species, max_ends, expected):
     assert choose_genome(genome, species, max_ends) == expected
 
 
-def test_study_names_count_only_if_the_file_fits():
+def test_study_names_need_the_fit_that_was_removed():
+    # ``study`` names only counted when the file fit one of them. With the
+    # bundled chrom sizes gone there is no fit, so study names never apply and
+    # only the submitted name is used.
     human = "Homo sapiens"
-    assert choose_genome("", human, HG19_OR_HG38, ["hg38", "mm10"]) == "hg38"
+    assert choose_genome("", human, HG19_OR_HG38, ["hg38", "mm10"]) == "undefined"
     assert choose_genome("", human, HG19_OR_HG38, ["hg19", "hg38"]) == "undefined"
     assert choose_genome("hg19", human, HG19_OR_HG38, ["hg38"]) == "hg19"
-    assert choose_genome("", human, HG19, ["hg38"]) == "hg19"
+    assert choose_genome("", human, HG19, ["hg38"]) == "undefined"
     assert choose_genome("", human, PAST_EVERY_END, ["hg38"]) == "undefined"
 
 
-def test_fitting_assemblies():
+def test_fitting_assemblies_is_empty_without_bundled_sizes():
+    # assembly_sizes.json was removed, so there are no lengths to fit against:
+    # fitting_assemblies always returns []. Fit-based identification now comes
+    # from the reference-genome validator (against every refgenie genome).
     human = "Homo sapiens"
-    assert fitting_assemblies(HG19_OR_HG38, human) == ["hg19", "hg38"]
-    # A little past the end counts only if no assembly fits exactly
-    past_hg38 = HG38 | {"chr1": 248_956_422 + 500}
-    assert fitting_assemblies(past_hg38, human) == ["hg38"]
-    # RefSeq names tell the assembly by their version
-    assert fitting_assemblies({"NC_000001.10": 100}, human) == ["hg19"]
-    assert fitting_assemblies({"NC_000001.11": 100}, human) == ["hg38"]
+    assert fitting_assemblies(HG19_OR_HG38, human) == []
+    assert fitting_assemblies({"NC_000001.11": 100}, human) == []
     assert fitting_assemblies({"scaffold_7": 100}, human) == []
 
 
