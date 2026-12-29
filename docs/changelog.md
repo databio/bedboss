@@ -6,11 +6,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 # [Unreleased]
 ## Changed:
 - `download-umap` and `update-umap-metadata` leave out ENCODE's files of predicted binding sites (TRACE footprints and PWM matches), which were 80% of the hg38 UMAP. Footprints measured in an experiment stay. The files are found with the newest public export and ENCODE's list of footprint experiments, so both commands need internet access to those.
-
-# [Unreleased]
-## Changed:
 - bigBed files are now built for any reference genome refgenie knows, not only human and mouse. The genome the reference-genome validator predicts is stored in the classification by its seqcol digest and that digest drives the bigBed; when refgenie has no curated UCSC name for it, its refgenie alias is used. Before, a file on any other genome was left unnamed and got no bigBed.
 - Reference-genome chromosome sizes now come only from refgenie. The bundled `bedboss/assembly_sizes.json` was removed, so the chromosome-fit cross-check in genome naming is gone: a file is named from its submitted name and species, and fit-based identification is left to the validator. Assemblies refgenie does not have yet are no longer identified (they come back `undefined`); the list to add to refgenie is a TODO in `bedboss/refgenome_validator/const.py` (see `issue_refgenie.md`).
+- Full uploads get the statistics reference files (GC content, TSS distance, genomic partitions) from the local refgenie store automatically, instead of a folder passed with `--references`. If refgenie has the genome's FASTA locally, GC content is computed; a GTF asset adds TSS distance and partitions; whatever refgenie does not have locally is skipped (the file still gets the numbers that need no reference). The `--references` / `BEDBOSS_REFERENCES` option was removed from the run and upload commands; `bedboss fill-stats` keeps its own `prep` and `--references` for batch backfill. Built references are cached under the bedboss cache so each genome is prepared once.
 
 # [0.16.0] - 2026-12-24
 ## Changed:

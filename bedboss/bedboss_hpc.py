@@ -149,7 +149,6 @@ class RunPepArgs(BaseModel):
     bedbase_config: str
     create_bedset: bool = True
     check_qc: bool = True
-    references: Optional[str] = None
     force_overwrite: bool = False
     update: bool = False
     upload_qdrant: bool = True

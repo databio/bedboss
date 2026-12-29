@@ -53,7 +53,10 @@ FASTA_NAME = "genome.fab"
 GTF_NAME = "genes.gtf.gz"
 NAMES_NAME = "names.tsv"
 MANIFEST_NAME = "manifest.json"
-REFERENCE_FILES = (FASTA_NAME, GTF_NAME, NAMES_NAME, MANIFEST_NAME)
+# The FASTA gives GC content; the GTF (optional) gives TSS distance and
+# partitions. A reference folder may hold only the FASTA-derived files, so the
+# manifest (written last) marks a complete build and the GTF is optional.
+REQUIRED_FILES = (FASTA_NAME, NAMES_NAME, MANIFEST_NAME)
 
 # With fewer regions than this on known sequences, the file is not from this
 # genome, or its names are unknown to us. Its numbers would be mostly false zeros.
@@ -103,8 +106,8 @@ class References:
     names: dict[str, str]  # any known name of a sequence -> our name
     chrom_sizes: dict[str, int]  # main chromosomes only
     fasta: object
-    partitions: object
-    tss: dict[str, object]  # one index of gene starts per strand
+    partitions: object | None  # None when no GTF: no partitions
+    tss: dict[str, object] | None  # one index of gene starts per strand, or None
 
 
 def load_references(references: str | Path, genome: str) -> References:
@@ -119,21 +122,27 @@ def load_references(references: str | Path, genome: str) -> References:
         The open reference files.
     """
     folder = Path(references) / genome
-    for name in REFERENCE_FILES:
+    for name in REQUIRED_FILES:
         if not (folder / name).is_file():
-            raise FileNotFoundError(
-                f"{folder / name} is missing. Run `bedboss fill-stats prep` first."
-            )
+            raise FileNotFoundError(f"{folder / name} is missing.")
     return _open_references(folder, genome)
 
 
 def _open_references(folder: Path, genome: str) -> References:
-    annotation = GenomicDistAnnotation.from_gtf(str(folder / GTF_NAME))
-    partitions = annotation.partition_list(CORE_PROMOTER_BP, PROXIMAL_PROMOTER_BP)
-    # gtars leaves out a partition that the GTF has no features for
-    found = {*partitions.partition_names(), "intergenic"}
-    if found != set(PARTITION_COLUMNS):
-        raise ValueError(f"{folder / GTF_NAME} gives only these partitions: {found}")
+    # The GTF is optional: with it come TSS distance and partitions, without it
+    # only GC content.
+    partitions = None
+    tss = None
+    if (folder / GTF_NAME).is_file():
+        annotation = GenomicDistAnnotation.from_gtf(str(folder / GTF_NAME))
+        partitions = annotation.partition_list(CORE_PROMOTER_BP, PROXIMAL_PROMOTER_BP)
+        # gtars leaves out a partition that the GTF has no features for
+        found = {*partitions.partition_names(), "intergenic"}
+        if found != set(PARTITION_COLUMNS):
+            raise ValueError(
+                f"{folder / GTF_NAME} gives only these partitions: {found}"
+            )
+        tss = _index_gene_starts(folder / GTF_NAME)
     with open(folder / NAMES_NAME, encoding="utf-8") as f:
         names = dict(line.rstrip("\n").split("\t") for line in f)
     return References(
@@ -147,7 +156,7 @@ def _open_references(folder: Path, genome: str) -> References:
         },
         fasta=BinaryGenomeAssembly(str(folder / FASTA_NAME)),
         partitions=partitions,
-        tss=_index_gene_starts(folder / GTF_NAME),
+        tss=tss,
     )
 
 
@@ -187,7 +196,9 @@ def calculate_stats(bed_path: str | Path, refs: References | None) -> dict:
             f"only {len(gc)} of {total} regions are on a known {refs.genome} sequence"
         )
 
-    distances = tss_distances(regions, refs.tss)
+    # TSS distance needs the GTF-derived gene-start index; without a GTF it is
+    # left out (distances empty -> median None, histogram empty).
+    distances = tss_distances(regions, refs.tss) if refs.tss else []
     stats = {
         "number_of_regions": total,
         # RegionSet.mean_region_width() overflows above 4.3 billion bases
@@ -196,14 +207,21 @@ def calculate_stats(bed_path: str | Path, refs: References | None) -> dict:
         "gc_content": sum(gc) / len(gc),
         "median_tss_dist": median_abs_distance(distances) if distances else None,
         "plots": {"gc_histogram": gc_histogram(gc)}
-        | plot_numbers(regions, refs.chrom_sizes, refs.partitions, distances),
+        | plot_numbers(
+            regions,
+            refs.chrom_sizes,
+            refs.partitions,
+            distances if refs.tss is not None else None,
+        ),
     }
 
-    partitions = calc_partitions(regions, refs.partitions)
-    counts = dict(zip(partitions["partition"], partitions["count"]))
-    for name, column in PARTITION_COLUMNS.items():
-        stats[f"{column}_frequency"] = counts[name]
-        stats[f"{column}_percentage"] = counts[name] / partitions["total"]
+    # Partitions need the GTF too; without it those columns are left unset.
+    if refs.partitions is not None:
+        partitions = calc_partitions(regions, refs.partitions)
+        counts = dict(zip(partitions["partition"], partitions["count"]))
+        for name, column in PARTITION_COLUMNS.items():
+            stats[f"{column}_frequency"] = counts[name]
+            stats[f"{column}_percentage"] = counts[name] / partitions["total"]
     return stats
 
 
@@ -339,7 +357,7 @@ def _names_by_unique_length(collection: dict[str, Sequence]) -> dict[int, str]:
 def prepare_references(
     genome: str,
     fasta: str | Path,
-    gtf: str | Path,
+    gtf: str | Path | None,
     references: str | Path,
     collections: Iterable[dict[str, Sequence]],
 ) -> Path:
@@ -350,7 +368,8 @@ def prepare_references(
         genome: Genome name, e.g. hg38.
         fasta: Genome sequence, plain or gzipped. Not a hard-masked one, which
             would lower the GC content.
-        gtf: Gene annotation, plain or gzipped.
+        gtf: Gene annotation, plain or gzipped, or None. Without it, only the
+            GC-content reference is built (no TSS distance, no partitions).
         references: Folder with one subfolder per genome.
         collections: Other sequence collections, to learn other names from.
 
@@ -359,22 +378,27 @@ def prepare_references(
     """
     folder = Path(references) / genome
     work = Path(references) / f".{genome}.{os.getpid()}.tmp"
+    shutil.rmtree(work, ignore_errors=True)  # a crashed run with this PID may leave one
     work.mkdir(parents=True)
     try:
         sequences = write_fab(fasta, work / FASTA_NAME)
         names = match_names(sequences, collections)
         with open(work / NAMES_NAME, "w", encoding="utf-8") as f:
             f.writelines(f"{name}\t{ours}\n" for name, ours in sorted(names.items()))
-        genes, skipped = _write_gtf(gtf, work / GTF_NAME, names)
-        if not genes:  # gtars accepts a GTF without genes, and gives false numbers
-            raise ValueError(f"{gtf} has no genes on the sequences of {fasta}")
+        genes = skipped = None
+        if gtf is not None:
+            genes, skipped = _write_gtf(gtf, work / GTF_NAME, names)
+            if not genes:  # gtars accepts a GTF without genes, and gives false numbers
+                raise ValueError(f"{gtf} has no genes on the sequences of {fasta}")
         _open_references(work, genome)
 
         manifest = {
             "genome": genome,
             "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "fasta": {"path": str(fasta), "sha256": _sha256(fasta)},
-            "gtf": {"path": str(gtf), "sha256": _sha256(gtf)},
+            "gtf": (
+                {"path": str(gtf), "sha256": _sha256(gtf)} if gtf is not None else None
+            ),
             "sequences": len(sequences),
             "names": len(names),
             "genes": genes,
@@ -386,9 +410,17 @@ def prepare_references(
         (work / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n")
 
         folder.mkdir(exist_ok=True)
-        # The manifest goes last: load_references needs it
-        for name in REFERENCE_FILES:
-            os.replace(work / name, folder / name)
+        # Settle the GTF (move the new one, or drop a stale one from an earlier
+        # build) before the manifest, and move the manifest last: load_references
+        # uses the manifest as the marker that the folder is complete, so a crash
+        # must never leave a manifest-complete folder missing its GTF.
+        if gtf is not None:
+            os.replace(work / GTF_NAME, folder / GTF_NAME)
+        else:
+            (folder / GTF_NAME).unlink(missing_ok=True)
+        os.replace(work / FASTA_NAME, folder / FASTA_NAME)
+        os.replace(work / NAMES_NAME, folder / NAMES_NAME)
+        os.replace(work / MANIFEST_NAME, folder / MANIFEST_NAME)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return folder

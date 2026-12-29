@@ -8,47 +8,50 @@ from bedboss.bedstat.gtars_stats import (
     SAVED_COLUMNS,
     References,
     calculate_stats,
-    load_references,
     rounded,
 )
+from bedboss.bedstat.refgenie_refs import resolve_references
 
 _LOGGER = logging.getLogger("bedboss")
 
 
 @lru_cache(maxsize=None)
-def _open_once(references: str, genome: str) -> References:
-    return load_references(references, genome)
+def _open_refgenie(genome: str | None, digest: str | None) -> References | None:
+    return resolve_references(genome, digest)
 
 
 def bedstat(
-    bedfile: str | Path, genome: str | None, references: str | Path | None = None
+    bedfile: str | Path,
+    genome: str | None,
+    genome_digest: str | None = None,
 ) -> dict:
     """
     Calculate the statistics of one BED file, and the numbers for its plots.
 
     GC content, TSS distance and genomic partitions need the reference files of
-    the genome. A file without them gets the other numbers. The same goes for a
-    file with most of its regions outside the genome it is labelled with.
+    the genome. They are taken from the local refgenie store automatically: GC
+    content when refgenie has the genome's FASTA, TSS distance and partitions
+    when it also has a GTF. A file whose genome refgenie does not have, or that
+    has most of its regions outside its labelled genome, gets the other numbers.
 
     Args:
         bedfile: Path to the BED file.
         genome: Genome name, e.g. hg38.
-        references: Folder made by `bedboss fill-stats prep`, with one subfolder
-            per genome.
+        genome_digest: Seqcol digest of the genome, if known. Used for the exact
+            refgenie lookup.
 
     Returns:
         Values for the columns of the bed_stats table.
     """
-    refs = None
-    if references is None:
+    try:
+        refs = _open_refgenie(genome, genome_digest)
+    except Exception as err:
+        # Resolving references must never fail the upload; degrade to fewer stats.
         _LOGGER.warning(
-            "No folder with reference files (--references): GC content, TSS distance "
-            "and genomic partitions are left out. `bedboss fill-stats` can add them."
+            f"Could not resolve references for '{genome}': {err}; "
+            "GC content, TSS distance and genomic partitions are left out."
         )
-    elif genome and (Path(references) / genome).is_dir():
-        refs = _open_once(str(references), genome)
-    else:
-        _LOGGER.info(f"No reference files for genome '{genome}' in {references}")
+        refs = None
 
     try:
         stats = calculate_stats(bedfile, refs)

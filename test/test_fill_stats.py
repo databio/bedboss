@@ -101,6 +101,77 @@ def test_masked_chromosomes_are_matched_by_length():
     assert {k: v for k, v in names.items() if k != v} == {"n3": "chr3", "n4": "chr4"}
 
 
+def test_fasta_only_references_give_gc_but_no_partitions(tmp_path):
+    # refgenie often has the FASTA but no GTF. Then GC content is still computed;
+    # TSS distance and partitions are left out instead of failing.
+    chr1 = "A" * 6000 + "G" * 50 + "a" * 3950
+    fasta = tmp_path / "genome.fa.gz"
+    with gzip.open(fasta, "wt") as f:
+        for name, seq in (("chr1", chr1), ("chr2", "C" * 1000)):
+            f.write(f">{name}\n")
+            f.writelines(seq[i : i + 60] + "\n" for i in range(0, len(seq), 60))
+    ours = gtars_stats.write_fab(fasta, tmp_path / "digests.fab")
+    collections = [{"chr1": ours["chr1"], "chr2": ours["chr2"]}]
+
+    folder = gtars_stats.prepare_references(
+        "test1", fasta, None, tmp_path / "refs", collections
+    )
+    assert not (folder / gtars_stats.GTF_NAME).exists()
+    refs = gtars_stats.load_references(tmp_path / "refs", "test1")
+    assert refs.partitions is None and refs.tss is None
+
+    bed = tmp_path / "x.bed"
+    bed.write_text("".join("\t".join(map(str, r)) + "\n" for r in BED))
+    stats = gtars_stats.calculate_stats(bed, refs)
+    assert stats["regions_on_reference"] == 6
+    assert stats["gc_content"] == pytest.approx(1.5 / 6)  # GC still computed
+    assert stats["median_tss_dist"] is None  # no GTF -> no TSS distance
+    assert "intergenic_frequency" not in stats  # no GTF -> no partitions
+    assert "gc_histogram" in stats["plots"]
+
+
+def test_refgenie_resolver_skips_when_nothing_local(monkeypatch):
+    # With no FASTA in the local refgenie store, the reference-dependent stats are
+    # skipped (resolve returns None) rather than requiring a path.
+    from bedboss.bedstat import refgenie_refs
+
+    monkeypatch.setattr(refgenie_refs, "local_fasta_and_gtf", lambda genome: (None, None))
+    assert refgenie_refs.resolve_references("zzz_test_genome", "zzz_test_digest") is None
+
+
+def test_force_rebuild_upgrades_fasta_only_cache(tmp_path, monkeypatch):
+    # A FASTA-only cache (GC only) must become full once a GTF is available and a
+    # rebuild is forced (what `fill-stats prep` does); a plain resolve keeps the
+    # existing cache.
+    from bedboss.bedstat import refgenie_refs
+
+    chr1 = "A" * 6000 + "G" * 50 + "a" * 3950
+    fasta = tmp_path / "g.fa.gz"
+    with gzip.open(fasta, "wt") as f:
+        for name, seq in (("chr1", chr1), ("chr2", "C" * 1000)):
+            f.write(f">{name}\n")
+            f.writelines(seq[i : i + 60] + "\n" for i in range(0, len(seq), 60))
+    gtf = tmp_path / "g.gtf"
+    gtf.write_text(GTF)
+    ours = gtars_stats.write_fab(fasta, tmp_path / "d.fab")
+    collections = [{"chr1": ours["chr1"], "chr2": ours["chr2"]}]
+
+    monkeypatch.setattr(refgenie_refs, "STATS_REFS_CACHE", tmp_path / "cache")
+    monkeypatch.setattr(fill_stats, "fetch_sequence_collections", lambda: iter(collections))
+
+    # Only a FASTA is available -> FASTA-only cache
+    monkeypatch.setattr(refgenie_refs, "local_fasta_and_gtf", lambda lookup: (fasta, None))
+    assert refgenie_refs.resolve_references("test1").partitions is None
+
+    # A GTF becomes available; a plain resolve still returns the cached FASTA-only
+    monkeypatch.setattr(refgenie_refs, "local_fasta_and_gtf", lambda lookup: (fasta, gtf))
+    assert refgenie_refs.resolve_references("test1").partitions is None
+
+    # force=True rebuilds and adds the GTF-derived partitions and TSS index
+    upgraded = refgenie_refs.resolve_references("test1", force=True)
+    assert upgraded.partitions is not None and upgraded.tss is not None
+
+
 def test_numbers_and_chromosome_names(references, tmp_path):
     cache, out, ids = tmp_path / "cache", tmp_path / "out", tmp_path / "ids.tsv"
     _write_bed(cache, "aa01", BED)
@@ -621,8 +692,20 @@ def test_blank_refuses_to_overwrite_a_backup(database, tmp_path):
     assert backup.read_text() == "keep me\n"
 
 
-def test_uploads_save_the_same_statistics(references, tmp_path):
+def test_uploads_save_the_same_statistics(references, tmp_path, monkeypatch):
     """A full upload and `fill-stats` must not disagree about a file."""
+    # bedstat now gets its references from refgenie; point it at the fixture.
+    # (import_module avoids the bedboss.bedstat package re-exporting the function.)
+    import importlib
+
+    bedstat_mod = importlib.import_module("bedboss.bedstat.bedstat")
+    test_refs = gtars_stats.load_references(references, "test1")
+    monkeypatch.setattr(
+        bedstat_mod,
+        "_open_refgenie",
+        lambda genome, digest: test_refs if genome == "test1" else None,
+    )
+
     cache, out, ids = tmp_path / "cache", tmp_path / "out", tmp_path / "ids.tsv"
     _write_bed(cache, "cc01", BED)
     _write_bed(cache, "cc02", [("scaffold_9", 100, 110), ("scaffold_1", 5000, 5100)])
@@ -631,7 +714,7 @@ def test_uploads_save_the_same_statistics(references, tmp_path):
     rows = _results(out)
 
     bed = cache / "c" / "c" / "cc01.bed.gz"
-    values = bedstat(bed, "test1", references)
+    values = bedstat(bed, "test1")
     saved = fill_stats._database_values(rows["cc01"], gtars_stats.SAVED_COLUMNS)
     assert {f"new_{c}": values[c] for c in gtars_stats.SAVED_COLUMNS} == {
         k: v for k, v in saved.items() if k != "bed_id"
@@ -640,9 +723,9 @@ def test_uploads_save_the_same_statistics(references, tmp_path):
     # Every value has a column, or bbconf would drop it
     assert set(values) <= set(BedStatsModel.model_fields)
 
-    # Labelled with a genome it does not fit, or no references at all
+    # A genome it does not fit, or one refgenie has no references for
     other = cache / "c" / "c" / "cc02.bed.gz"
-    for genome, folder in (("test1", references), ("dm6", references), ("hg38", None)):
-        values = bedstat(other, genome, folder)
+    for genome in ("test1", "dm6", "hg38"):
+        values = bedstat(other, genome)
         assert "gc_content" not in values
         assert values["distributions"] == rows["cc02"]["plots"]

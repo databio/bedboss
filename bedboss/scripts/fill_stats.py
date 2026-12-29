@@ -4,7 +4,7 @@ Fill in missing statistics of BED files in BEDbase: ``bedboss fill-stats``.
 Uploads in lite mode store only the region count and the mean width. These
 commands add GC content, TSS distance and genomic partitions with gtars:
 
-- ``prep`` builds the reference files for one genome.
+- ``prep`` fetches a genome's assets from refgenie and builds its reference files.
 - ``list`` finds the files that lack the statistics (reads the database).
 - ``run`` calculates them and writes result files (no database).
 - ``save`` writes the results to the database.
@@ -107,25 +107,28 @@ fill_stats_app = typer.Typer(
 )
 
 
-@fill_stats_app.command("prep", help="Build the reference files for one genome.")
+@fill_stats_app.command(
+    "prep",
+    help="Fetch a genome's reference assets (FASTA, and a GTF if available) from "
+    "refgenie and build the statistics reference files. No local paths needed.",
+)
 def prep_command(
-    genome: str = typer.Option(..., help="Genome name as in BEDbase, e.g. hg38"),
-    fasta: Path = typer.Option(
-        ..., exists=True, help="Genome FASTA, plain or gzipped; not hard-masked"
+    genome: str = typer.Option(None, help="Genome alias in refgenie, e.g. hg38"),
+    digest: str = typer.Option(
+        None, help="Seqcol digest of the genome (instead of --genome)"
     ),
-    gtf: Path = typer.Option(
-        ..., exists=True, help="Gene annotation GTF, plain or gzipped"
-    ),
-    references: Path = typer.Option(
-        ..., help="Reference folder; files go in a subfolder named after the genome"
+    gtf: bool = typer.Option(
+        True,
+        "--gtf/--no-gtf",
+        help="Also fetch a GTF for TSS distance and partitions, if refgenie has one",
     ),
 ):
-    from bedboss.bedstat.gtars_stats import prepare_references
+    from bedboss.bedstat.refgenie_refs import pull_and_prepare
 
-    folder = prepare_references(
-        genome, fasta, gtf, references, fetch_sequence_collections()
-    )
-    print(f"Wrote {folder}")
+    if not (genome or digest):
+        raise typer.BadParameter("Give --genome or --digest")
+    folder = pull_and_prepare(genome, digest, want_gtf=gtf)
+    print(f"Wrote {folder}" if folder else "refgenie has no FASTA for that genome")
 
 
 @fill_stats_app.command(
@@ -172,7 +175,6 @@ def list_command(
 )
 def run_command(
     ids: Path = typer.Option(..., exists=True, help="File from `list`: id<TAB>genome"),
-    references: Path = typer.Option(..., exists=True, help="Folder made by `prep`"),
     bed_cache: Optional[Path] = typer.Option(
         None,
         exists=True,
@@ -182,7 +184,7 @@ def run_command(
     out: Path = typer.Option(..., help="Folder for the results and failures files"),
     workers: int = typer.Option(1, min=1, help="Number of worker processes"),
 ):
-    summary = run(ids, references, bed_cache, out, workers)
+    summary = run(ids, None, bed_cache, out, workers)
     print(json.dumps(summary))
 
 
@@ -287,7 +289,6 @@ def nightly_command(
     bedbase_config: Path = typer.Option(
         ..., exists=True, help="Path to the bedbase config file"
     ),
-    references: Path = typer.Option(..., exists=True, help="Folder made by `prep`"),
     bed_cache: Optional[Path] = typer.Option(
         None, exists=True, help="Folder with <id[0]>/<id[1]>/<id>.bed.gz; only read"
     ),
@@ -305,7 +306,7 @@ def nightly_command(
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     record = nightly(
         lambda: open_engine(bedbase_config),
-        references,
+        None,
         bed_cache,
         state,
         genomes.split(","),
@@ -864,7 +865,7 @@ def restore(engine, backup: Path, dry_run: bool = False) -> Counter:
 
 def nightly(
     connect,
-    references: Path,
+    references: Path | None,
     bed_cache: Path | None,
     state: Path,
     genomes: list[str],
@@ -880,7 +881,7 @@ def nightly(
 
     Args:
         connect: Function that returns a SQLAlchemy engine.
-        references: Folder made by ``prep``.
+        references: Reference-folder base; None uses the refgenie-built cache.
         bed_cache: Folder with BED files, or None.
         state: Folder for the history, the failures and one folder per night.
         genomes: Values of Bed.genome_alias to include.
@@ -953,7 +954,7 @@ def nightly(
 
 def run(
     ids: Path,
-    references: Path,
+    references: Path | None,
     bed_cache: Path | None,
     out: Path,
     workers: int = 1,
@@ -966,7 +967,7 @@ def run(
 
     Args:
         ids: File with id<TAB>genome lines.
-        references: Folder made by ``prep``.
+        references: Reference-folder base; None uses the refgenie-built cache.
         bed_cache: Folder with BED files, or None to download all of them.
         out: Folder for the results and failures files.
         workers: Number of worker processes.
@@ -975,7 +976,10 @@ def run(
         Counts and the time taken.
     """
     from bedboss.bedstat.gtars_stats import load_references
+    from bedboss.bedstat.refgenie_refs import STATS_REFS_CACHE
 
+    if references is None:
+        references = STATS_REFS_CACHE
     started = time.monotonic()
     listed = read_ids(ids)
     out.mkdir(parents=True, exist_ok=True)

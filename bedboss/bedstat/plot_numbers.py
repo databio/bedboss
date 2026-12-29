@@ -72,13 +72,15 @@ def plot_numbers(
 
     numbers["bin_width"] = _bin_width(chrom_sizes)
     numbers["region_distribution"] = position_counts(regions, shown, chrom_sizes)
-    numbers["tss_distances"] = tss_histogram(tss_distances or [])
-    return {
-        "distributions": numbers,
-        "expected_partitions": {
+    # TSS distances and partitions come from the GTF; without it they are left out.
+    if tss_distances is not None:
+        numbers["tss_distances"] = tss_histogram(tss_distances)
+    result = {"distributions": numbers}
+    if partitions is not None:
+        result["expected_partitions"] = {
             "rows": expected_partitions(regions, partitions, chrom_sizes)
-        },
-    }
+        }
+    return result
 
 
 def width_histogram(widths: list[int]) -> dict:

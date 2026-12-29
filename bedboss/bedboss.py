@@ -70,7 +70,6 @@ def run_all(
     check_qc: bool = True,
     validate_reference: bool = True,
     chrom_sizes: str = None,
-    references: str = None,
     other_metadata: dict = None,
     force_overwrite: bool = False,
     update: bool = False,
@@ -100,7 +99,6 @@ def run_all(
         check_qc: Set True to run quality control during bedmaking. Default: True.
         validate_reference: Set True to run genome reference validator.
         chrom_sizes: A full path to the chrom.sizes required for the bedtobigbed conversion.
-        references: Folder made by `bedboss fill-stats prep`, for the statistics that need the genome.
         other_metadata: A dict containing all attributes from the sample.
         force_overwrite: Force overwrite analysis. Default: False.
         update: Whether to update the record in the database. If True, overwrites 'force_overwrite'. Default: False.
@@ -242,7 +240,11 @@ def run_all(
             "mean_region_width": bed_metadata.bed_object.mean_region_width(),
         }
     else:
-        statistics_dict = bedstat(bed_metadata.bed_file, genome_alias, references)
+        statistics_dict = bedstat(
+            bed_metadata.bed_file,
+            genome_alias,
+            genome_digest=genome_digest,
+        )
     statistics_dict["bed_compliance"] = bed_metadata.bed_compliance
     statistics_dict["data_format"] = bed_metadata.data_format.value
 
@@ -342,7 +344,6 @@ def insert_pep(
     license_id: str = DEFAULT_LICENSE,
     create_bedset: bool = False,
     check_qc: bool = True,
-    references: str = None,
     force_overwrite: bool = False,
     update: bool = False,
     upload_s3: bool = False,
@@ -367,7 +368,6 @@ def insert_pep(
         license_id: License identifier. Default: "DUO:0000042". Used for bedfiles where license is not provided in PEP file.
         create_bedset: Whether to create bedset.
         check_qc: Whether to run quality control during bedmaking.
-        references: Folder made by `bedboss fill-stats prep`, for the statistics that need the genome.
         force_overwrite: Whether to overwrite the existing record.
         update: Whether to update the record in the database. Overwrites force_overwrite. Default: False.
         upload_s3: Whether to upload to s3.
@@ -449,7 +449,6 @@ def insert_pep(
                 other_metadata=pep_sample.to_dict(),
                 outfolder=output_folder,
                 check_qc=check_qc,
-                references=references,
                 force_overwrite=force_overwrite,
                 update=update,
                 upload_qdrant=upload_qdrant,
@@ -531,7 +530,6 @@ def reprocess_all(
     output_folder: str,
     limit: int = 10,
     lite: bool = False,
-    references: str = None,
     no_fail: bool = False,
     pm: pypiper.PipelineManager = None,
 ) -> None:
@@ -545,7 +543,6 @@ def reprocess_all(
         output_folder: Output folder of the pipeline.
         limit: Limit of the number of beds to process.
         lite: If true, run the pipeline in lite mode.
-        references: Folder made by `bedboss fill-stats prep`, for the statistics that need the genome.
         no_fail: Whether to raise an error if bedset was not added to the database.
         pm: Pypiper object.
     """
@@ -597,7 +594,6 @@ def reprocess_all(
                 check_qc=False,
                 validate_reference=True,
                 chrom_sizes=None,
-                references=references,
                 other_metadata=None,
                 update=True,
                 upload_qdrant=True,
@@ -651,7 +647,6 @@ def reprocess_one(
     output_folder: str,
     identifier: str,
     lite: bool = False,
-    references: str = None,
     pm: pypiper.PipelineManager = None,
 ) -> None:
     """
@@ -661,7 +656,6 @@ def reprocess_one(
         bedbase_config: Bedbase configuration file path.
         output_folder: Output folder of the pipeline.
         identifier: Bed identifier.
-        references: Folder made by `bedboss fill-stats prep`, for the statistics that need the genome.
         pm: Pypiper object.
     """
 
@@ -702,7 +696,6 @@ def reprocess_one(
         check_qc=False,
         validate_reference=True,
         chrom_sizes=None,
-        references=references,
         other_metadata=None,
         update=True,
         upload_qdrant=True,

@@ -13,7 +13,6 @@ from bedboss.qdrant_index.qdrant_cli import qdrant_app
 from bedboss.scripts.analysis_files import files_app
 from bedboss.scripts.fill_stats import fill_stats_app
 from bedboss.scripts.snapshot import snapshot_app
-from bedboss.typer_options import REFERENCES_OPTION
 
 # commented and made new const here, because it speeds up help function,
 # from bbconf.const import DEFAULT_LICENSE
@@ -93,7 +92,6 @@ def run_all(
     narrowpeak: bool = typer.Option(False, help="Is the input file a narrowpeak file?"),
     check_qc: bool = typer.Option(True, help="Check the quality of the input file?"),
     chrom_sizes: str = typer.Option(None, help="Path to the chrom sizes file"),
-    references: str = REFERENCES_OPTION,
     force_overwrite: bool = typer.Option(
         False, help="Force overwrite the output files"
     ),
@@ -139,7 +137,6 @@ def run_all(
         narrowpeak=narrowpeak,
         check_qc=check_qc,
         chrom_sizes=chrom_sizes,
-        references=references,
         other_metadata=None,
         lite=lite,
         force_overwrite=force_overwrite,
@@ -167,7 +164,6 @@ def run_pep(
     create_bedset: bool = typer.Option(True, help="Create a new bedset"),
     bedset_id: str | None = typer.Option(None, help="Bedset ID"),
     check_qc: bool = typer.Option(True, help="Check the quality of the input file?"),
-    references: str = REFERENCES_OPTION,
     force_overwrite: bool = typer.Option(
         False, help="Force overwrite the output files"
     ),
@@ -209,7 +205,6 @@ def run_pep(
         bedset_id=bedset_id,
         create_bedset=create_bedset,
         check_qc=check_qc,
-        references=references,
         force_overwrite=force_overwrite,
         update=update,
         license_id=license_id,
@@ -248,7 +243,6 @@ def run_pep_hpc(
     ),
     create_bedset: bool = typer.Option(True, help="Create a new bedset"),
     check_qc: bool = typer.Option(True, help="Check the quality of the input file?"),
-    references: str = REFERENCES_OPTION,
     force_overwrite: bool = typer.Option(
         False, help="Force overwrite the output files"
     ),
@@ -286,7 +280,6 @@ def run_pep_hpc(
         bedbase_config=bedbase_config,
         create_bedset=create_bedset,
         check_qc=check_qc,
-        references=references,
         force_overwrite=force_overwrite,
         update=update,
         upload_qdrant=upload_qdrant,
@@ -342,7 +335,6 @@ def reprocess_all(
     outfolder: str = typer.Option(..., help="Path to the output folder"),
     limit: int = typer.Option(100, help="Limit the number of files to reprocess"),
     lite: bool = typer.Option(False, help="Run the pipeline in lite mode."),
-    references: str = REFERENCES_OPTION,
     no_fail: bool = typer.Option(True, help="Do not fail on error"),
 ):
     from bedboss.bedboss import reprocess_all as reprocess_all_function
@@ -352,7 +344,6 @@ def reprocess_all(
         output_folder=outfolder,
         limit=limit,
         lite=lite,
-        references=references,
         no_fail=no_fail,
     )
 
@@ -369,7 +360,6 @@ def reprocess_one(
     outfolder: str = typer.Option(..., help="Path to the output folder"),
     identifier: str = typer.Option(..., help="Identifier of the bed file"),
     lite: bool = typer.Option(False, help="Run the pipeline in lite mode."),
-    references: str = REFERENCES_OPTION,
     # PipelineManager
     multi: bool = typer.Option(True, help="Run multiple samples"),
     recover: bool = typer.Option(True, help="Recover from previous run"),
@@ -382,7 +372,6 @@ def reprocess_one(
         output_folder=outfolder,
         identifier=identifier,
         lite=lite,
-        references=references,
         pm=create_pm(outfolder=outfolder, multi=multi, recover=recover, dirty=dirty),
     )
 
@@ -494,13 +483,12 @@ def run_stats(
     ),
     genome: str = typer.Option(..., help="Genome name. Example: 'hg38'"),
     outfolder: str = typer.Option(..., help="Folder for `<bed file>.stats.json`"),
-    references: str = REFERENCES_OPTION,
 ):
     import json
 
     from bedboss.bedstat.bedstat import bedstat
 
-    stats = bedstat(bed_file, genome, references)
+    stats = bedstat(bed_file, genome)
     os.makedirs(outfolder, exist_ok=True)
     output = os.path.join(outfolder, f"{os.path.basename(bed_file)}.stats.json")
     with open(output, "w", encoding="utf-8") as f:
