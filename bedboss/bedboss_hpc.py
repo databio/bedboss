@@ -20,8 +20,8 @@ from typing import Optional
 
 import pandas as pd
 import yaml
-from pephubclient import PEPHubClient
-from pephubclient.helpers import is_registry_path
+from peppy.pephubclient import PEPHubClient
+from peppy.pephubclient.helpers import is_registry_path
 from pydantic import BaseModel, Field
 
 _LOGGER = logging.getLogger(__name__)

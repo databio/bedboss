@@ -6,7 +6,7 @@ import logmuse
 import typer
 
 __version__ = _pkg_version("bedboss")
-from pephubclient.helpers import MessageHandler as printm
+from peppy.pephubclient.helpers import MessageHandler as printm
 
 from bedboss.bbuploader.cli import app_bbuploader
 from bedboss.qdrant_index.qdrant_cli import qdrant_app

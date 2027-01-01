@@ -8,9 +8,9 @@ import pypiper
 from bbconf import BedBaseAgent
 from bbconf.db_utils import GeoGseStatus, GeoGsmStatus
 from botocore.exceptions import BotoCoreError, ClientError
-from pephubclient import PEPHubClient
-from pephubclient.helpers import MessageHandler
-from pephubclient.models import SearchReturnModel
+from peppy.pephubclient import PEPHubClient
+from peppy.pephubclient.helpers import MessageHandler
+from peppy.pephubclient.models import SearchReturnModel
 from sqlalchemy import and_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session

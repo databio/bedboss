@@ -13,9 +13,9 @@ from bbconf.bbagent import BedBaseAgent
 from bbconf.const import DEFAULT_LICENSE
 from bbconf.models.base_models import FileModel
 from geniml.bbclient import BBClient
-from pephubclient import PEPHubClient
-from pephubclient.helpers import MessageHandler as m
-from pephubclient.helpers import is_registry_path
+from peppy.pephubclient import PEPHubClient
+from peppy.pephubclient.helpers import MessageHandler as m
+from peppy.pephubclient.helpers import is_registry_path
 from peprs.eido import validate_project
 
 __version__ = _pkg_version("bedboss")

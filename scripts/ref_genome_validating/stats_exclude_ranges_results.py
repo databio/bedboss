@@ -5,7 +5,7 @@ import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import pephubclient
+from peppy.pephubclient import PEPHubClient
 import requests
 import seaborn as sns
 from scipy.cluster.hierarchy import linkage
@@ -29,7 +29,7 @@ except:
 def main():
     results_path = os.path.abspath("stats_results")
 
-    project = pephubclient.PEPHubClient()
+    project = PEPHubClient()
 
     peppyproject = project.load_project(project_registry_path=PEP_URL)
 

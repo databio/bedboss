@@ -12,7 +12,7 @@ import pandas as pd
 import peprs
 import requests
 from gtars.models import RegionSet
-from pephubclient.files_manager import FilesManager
+from peppy.pephubclient.files_manager import FilesManager
 from peprs.const import SAMPLE_RAW_DICT_KEY
 from pypiper import PipelineManager
 

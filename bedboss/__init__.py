@@ -56,7 +56,7 @@ coloredlogs.install(
     fmt="[%(levelname)s] [%(asctime)s] [BBCONF] %(message)s",
 )
 
-_LOGGER_PHC = logging.getLogger("pephubclient")
+_LOGGER_PHC = logging.getLogger("peppy.pephubclient")
 _LOGGER_PHC.propagate = False
 coloredlogs.install(
     logger=_LOGGER_PHC,

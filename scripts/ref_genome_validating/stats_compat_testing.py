@@ -6,7 +6,7 @@ import os
 import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import pandas as pd
-import pephubclient
+from peppy.pephubclient import PEPHubClient
 import seaborn as sns
 
 try:
@@ -40,7 +40,7 @@ def main():
     mouse_keys = ["mm10"]
 
     results_path = os.path.abspath("stats_results")
-    project = pephubclient.PEPHubClient()
+    project = PEPHubClient()
     peppyproject = project.load_project(project_registry_path=PEP_URL)
     df = copy.deepcopy(peppyproject.sample_table)
 

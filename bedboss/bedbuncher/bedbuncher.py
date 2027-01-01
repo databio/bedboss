@@ -1,9 +1,9 @@
 import logging
 
-import pephubclient
 import peprs
 from bbconf import BedBaseAgent
-from pephubclient.helpers import is_registry_path
+from peppy.pephubclient import PEPHubClient
+from peppy.pephubclient.helpers import is_registry_path
 
 from bedboss.exceptions import BedBossException
 
@@ -95,7 +95,7 @@ def run_bedbuncher_form_pep(
         pep_of_bed = bedset_pep
     elif isinstance(bedset_pep, str):
         if is_registry_path(bedset_pep):
-            pep_of_bed = pephubclient.PEPHubClient().load_project(bedset_pep)
+            pep_of_bed = PEPHubClient().load_project(bedset_pep)
         else:
             pep_of_bed = peprs.Project(bedset_pep)
     else:
