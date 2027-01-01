@@ -111,7 +111,7 @@ def example_bedbase_config():
             "sparse_model": "prithivida/Splade_PP_en_v2",
         },
         # Each URL set here gets that model's embeddings from a server instead
-        # of loading it in-process; unset means local (needs bbconf[local]).
+        # of loading it in-process; unset means local (needs bedboss[local]).
         "embedding_server": {
             "text_url": None,
             "sparse_url": None,

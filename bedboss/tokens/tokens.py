@@ -48,7 +48,7 @@ def tokenize_bed_file(
                 "Config file is required to add tokenized bed file to the database"
             )
 
-        bbagent = BedBaseAgent(config=config)
+        bbagent = BedBaseAgent(config=config, init_ml=False)
         bbagent.bed.add_tokenized(
             bed_id=bed, universe_id=universe, token_vector=tokens, overwrite=overwrite
         )
@@ -68,6 +68,6 @@ def delete_tokenized(
         bed: Bed file to be tokenized.
         config: Path to the bedbase config file.
     """
-    bba = BedBaseAgent(config=config)
+    bba = BedBaseAgent(config=config, init_ml=False)
 
     bba.bed.delete_tokenized(bed_id=bed, universe_id=universe)

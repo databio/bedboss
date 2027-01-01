@@ -407,7 +407,7 @@ def update_umap_metadata(
         If not provided, fetches IDs from Qdrant.
     """
     if isinstance(bbconf, str):
-        agent = BedBaseAgent(config=bbconf)
+        agent = BedBaseAgent(config=bbconf, init_ml=False)
     elif isinstance(bbconf, BedBaseAgent):
         agent = bbconf
     else:
@@ -454,7 +454,7 @@ def get_embeddings(
     """
 
     if isinstance(bbconf, str):
-        agent = BedBaseAgent(config=bbconf)
+        agent = BedBaseAgent(config=bbconf, init_ml=False)
     elif isinstance(bbconf, BedBaseAgent):
         agent = bbconf
     else:

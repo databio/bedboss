@@ -399,7 +399,7 @@ def insert_pep(
     else:
         stop_pipeline = False
 
-    bbagent = BedBaseAgent(bedbase_config)
+    bbagent = BedBaseAgent(bedbase_config, init_ml=not lite)
 
     phc = PEPHubClient()
     validate_project(pep, phc.schema.get("databio", "pipelines-bedboss"))
@@ -561,7 +561,7 @@ def reprocess_all(
         stop_pipeline = False
 
     if isinstance(bedbase_config, str):
-        bbagent = BedBaseAgent(config=bedbase_config)
+        bbagent = BedBaseAgent(config=bedbase_config, init_ml=not lite)
     elif isinstance(bedbase_config, bbconf.BedBaseAgent):
         bbagent = bedbase_config
     else:
@@ -673,7 +673,7 @@ def reprocess_one(
         stop_pipeline = False
 
     if isinstance(bedbase_config, str):
-        bbagent = BedBaseAgent(config=bedbase_config)
+        bbagent = BedBaseAgent(config=bedbase_config, init_ml=not lite)
     elif isinstance(bedbase_config, bbconf.BedBaseAgent):
         bbagent = bedbase_config
     else:
@@ -731,7 +731,7 @@ def reprocess_bedset(
     """
 
     if isinstance(bedbase_config, str):
-        bbagent = BedBaseAgent(config=bedbase_config)
+        bbagent = BedBaseAgent(config=bedbase_config, init_ml=False)
     elif isinstance(bedbase_config, bbconf.BedBaseAgent):
         bbagent = bedbase_config
     else:

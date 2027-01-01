@@ -125,7 +125,7 @@ def run_all(
 
     from bedboss.bedboss import run_all as run_all_bedboss
 
-    agent = BedBaseAgent(bedbase_config)
+    agent = BedBaseAgent(bedbase_config, init_ml=not lite)
 
     run_all_bedboss(
         input_file=input_file,
@@ -603,7 +603,7 @@ def delete_bedset(
 ):
     from bbconf import BedBaseAgent
 
-    bbagent = BedBaseAgent(config)
+    bbagent = BedBaseAgent(config, init_ml=False)
     bbagent.bedset.delete(identifier)
     print(f"BedSet {identifier} deleted from the bedbase database")
 
@@ -701,7 +701,7 @@ def convert_universe(
 ):
     from bbconf.bbagent import BedBaseAgent
 
-    bbagent = BedBaseAgent(config)
+    bbagent = BedBaseAgent(config, init_ml=False)
     bbagent.bed.add_universe(
         bedfile_id=bed_id,
         bedset_id=bedset,
@@ -723,7 +723,7 @@ def update_genomes(
 
     from bedboss.refgenome_validator.refgenie_chrom_sizes import update_db_genomes
 
-    bbagent = BedBaseAgent(config)
+    bbagent = BedBaseAgent(config, init_ml=False)
     update_db_genomes(bbagent)
 
     print("Genomes updated successfully.")

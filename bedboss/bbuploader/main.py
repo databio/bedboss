@@ -574,7 +574,7 @@ def _upload_gse(
         ProjectProcessingStatus with counts of processed, skipped, and failed samples.
     """
     if isinstance(bedbase_config, str):
-        bedbase_config = BedBaseAgent(config=bedbase_config)
+        bedbase_config = BedBaseAgent(config=bedbase_config, init_ml=not lite)
     if genome:
         genome = standardize_genome_name(genome)
 

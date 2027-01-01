@@ -42,7 +42,7 @@ def run_bedbuncher(
     _LOGGER.info(f"Adding bedset {record_id} to the database")
 
     if isinstance(bedbase_config, str):
-        bbagent = BedBaseAgent(bedbase_config)
+        bbagent = BedBaseAgent(bedbase_config, init_ml=False)
     else:
         bbagent = bedbase_config
 

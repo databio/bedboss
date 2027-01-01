@@ -30,9 +30,8 @@ dependencies = [
     "yacman>=1.0.0",
     "requests>=2.28.2",
     "piper>=0.14.3",
-    # reprocess-all and friends load the text/region encoders at startup;
-    # bbconf>=0.17 ships fastembed, sentence-transformers, geniml[ml] in [local]
-    "bbconf[local]>=0.20.0",
+    # no extras here, so that torch stays out of bedhost; see [local] below
+    "bbconf>=0.20.0",
     # make_bigbed passes a chrom-sizes dict to RegionSet.to_bigbed (gtars 0.12+)
     "gtars>=0.12.1",
     "pandas>=2.0.0",
@@ -59,6 +58,11 @@ build-backend = "hatchling.build"
 include = ["bedboss"]
 
 [project.optional-dependencies]
+# run the embedding models in-process: full (not --lite) runs, reprocess-all,
+# reindexing. Brings torch. Not needed with embedding servers in the config.
+local = [
+    "bbconf[local]>=0.20.0",
+]
 # bedboss download-umap (scripts/make_umap.py: UMAP, and PCA and t-SNE through
 # scikit-learn, which umap-learn brings). Through bbconf's umap extra, so the
 # model this saves uses the pynndescent version bbconf can load.
