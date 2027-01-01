@@ -1,10 +1,16 @@
+import os
+
 import peprs
 import pytest
 
 from bedboss.utils import standardize_pep
 
 
-# @pytest.mark.skip(reason="Not for automatic testing")
+@pytest.mark.skipif(
+    os.getenv("RUN_INTEGRATION_TESTS") != "true",
+    reason="reads PEPhub and downloads the bedMS models; to run it, install "
+    "bedboss[standardize] and set RUN_INTEGRATION_TESTS=true",
+)
 @pytest.mark.parametrize(
     "registry_path",
     [
